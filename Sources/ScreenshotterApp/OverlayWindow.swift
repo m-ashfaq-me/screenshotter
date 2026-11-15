@@ -238,6 +238,7 @@ final class OverlayView: NSView {
     /// Shows the hint for the current mode near the bottom of this display. It
     /// fades after a moment unless it reports something still in progress.
     func showHint() {
+        let bounds = hintArea
         switch (mode, textLines) {
         case (.elements, _):
             hintBanner.show(Hint.elements, in: bounds, over: image)
@@ -247,6 +248,18 @@ final class OverlayView: NSView {
         case let (.text, lines?):
             hintBanner.show(lines.isEmpty ? Hint.noText : Hint.text, in: bounds, over: image)
         }
+    }
+
+    /// The view minus what the Dock and menu bar cover in the frozen frame.
+    /// The overlay itself covers the whole screen, Dock included.
+    private var hintArea: CGRect {
+        guard let screen = window?.screen else { return bounds }
+        let visible = screen.visibleFrame, full = screen.frame
+        let area = CGRect(
+            x: visible.minX - full.minX, y: visible.minY - full.minY,
+            width: visible.width, height: visible.height
+        ).intersection(bounds)
+        return area.isNull || area.isEmpty ? bounds : area
     }
 
     // MARK: Text mode
