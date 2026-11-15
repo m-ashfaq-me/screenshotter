@@ -16,12 +16,27 @@ MainActor.assumeIsolated {
         \(CandidateDumper.usage)
 
         \(UISnapshots.usage)
+
+        usage: Screenshotter --read-text PNG
+          Prints the text found in an image, laid out as Copy Text would copy it.
         """)
         exit(0)
     }
 
     if let index = arguments.firstIndex(of: "--render-ui") {
         exit(UISnapshots.run(arguments: Array(arguments[(index + 1)...])))
+    }
+
+    if let index = arguments.firstIndex(of: "--read-text") {
+        guard arguments.count > index + 1,
+              let data = FileManager.default.contents(atPath: arguments[index + 1]),
+              let text = TextRecognizer.recognize(png: data)
+        else {
+            FileHandle.standardError.write(Data("usage: Screenshotter --read-text PNG\n".utf8))
+            exit(64)
+        }
+        print(text)
+        exit(0)
     }
 
     if let index = arguments.firstIndex(of: "--dump-candidates") {

@@ -16,7 +16,7 @@ enum UISnapshots {
     static let usage = """
     usage: Screenshotter --render-ui DIR [--frame PNG] [--point X,Y] [--steps N]
 
-      DIR          where to write onboarding.png, settings.png, preview.png, overlay.png
+      DIR          where to write onboarding.png, settings.png, preview.png, overlay.png, overlay-text.png
       --frame PNG  image to use as the frozen screen (as captured from a 2x display)
       --point X,Y  cursor position on that image, in points (default: its centre)
       --steps N    scroll the selection N steps larger before drawing
@@ -87,14 +87,26 @@ enum UISnapshots {
             let view = OverlayView(frame: NSRect(origin: .zero, size: geometry.frame.size), image: image, scale: scale, displayID: 0)
             view.layoutSubtreeIfNeeded()
             if debug { view.setDebugCandidates(pool.candidates, displayOrigin: .zero) }
+            view.showHint()
             if let selected {
                 let rect = pool.candidates[selected].rect
-                var label = "\(Int(rect.width.rounded())) × \(Int(rect.height.rounded()))"
-                if debug { label += "  \(pool.candidates[selected].sources.names.joined(separator: "+"))  [\(selected + 1)/\(pool.candidates.count)]" }
+                let label = debug ? "\(pool.candidates[selected].sources.names.joined(separator: "+"))  [\(selected + 1)/\(pool.candidates.count)]" : nil
                 view.setSelection(rect, label: label)
             }
             guard let layer = view.layer else { continue }
             try write(render(layer: layer, size: geometry.frame.size, scale: scale), to: directory.appendingPathComponent(name))
+        }
+
+        // Text mode: the text lifted out of the dimming, with a selection
+        // dragged from the cursor point down and to the right.
+        let textView = OverlayView(frame: NSRect(origin: .zero, size: geometry.frame.size), image: image, scale: scale, displayID: 0)
+        textView.layoutSubtreeIfNeeded()
+        textView.setMode(.text, showingHint: false)
+        textView.setTextLines(TextRecognizer.lines(in: image, size: geometry.frame.size) ?? [], showingHint: false)
+        textView.showHint()
+        textView.selectText(from: cursor, to: CGPoint(x: cursor.x + 260, y: cursor.y + 70))
+        if let layer = textView.layer {
+            try write(render(layer: layer, size: geometry.frame.size, scale: scale), to: directory.appendingPathComponent("overlay-text.png"))
         }
 
         // The preview thumbnail, for the region that would have been captured.

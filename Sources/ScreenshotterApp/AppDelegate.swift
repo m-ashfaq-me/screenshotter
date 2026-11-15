@@ -17,12 +17,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var debugItem: NSMenuItem?
     private var settingsWindow: NSWindow?
     private var subscriptions = Set<AnyCancellable>()
+    private var menuBarConfirmation = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMainMenu()
         buildStatusItem()
 
-        capture.willBegin = { [weak self] in self?.preview.dismiss(animated: false) }
+        capture.willBegin = { [weak self] in
+            self?.preview.dismiss(animated: false)
+            Toast.hide()
+        }
+        capture.onTextCopied = { text, screen in
+            CaptureWriter.copyTextToClipboard(text)
+            Toast.show("Text copied", on: screen)
+        }
         capture.onNeedsPermissions = { [weak self] in self?.onboarding.show() }
         capture.onCapture = { [weak self] region in self?.finish(region) }
 
@@ -44,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         CaptureWriter.removeOldTemporaryFiles()
         grabber.prefetch()
+        TextRecognizer.prewarm()
 
         // Grants are tied to the code signature and macOS can withdraw them,
         // so this is checked on every launch.
@@ -54,6 +63,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Opening the app again while it runs (Finder, Spotlight, `open`). A menu
+    /// bar app has no Dock icon, so without this nothing visible would happen.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if Permissions.allGranted { showSettings() } else { onboarding.show() }
+        return false
+    }
 
     // MARK: Hotkey
 
@@ -81,8 +97,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             DispatchQueue.main.async {
                 CaptureWriter.copyToClipboard(result)
+                self.confirmInMenuBar()
                 self.preview.show(result)
             }
+        }
+    }
+
+    /// The menu bar icon turns into a checkmark for a moment: a confirmation
+    /// that is visible even when the thumbnail is on another display.
+    private func confirmInMenuBar() {
+        guard let button = statusItem?.button else { return }
+        let check = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Copied")
+        check?.isTemplate = true
+        button.image = check
+        menuBarConfirmation += 1
+        let confirmation = menuBarConfirmation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+            guard let self, self.menuBarConfirmation == confirmation else { return }
+            let image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "Screenshotter")
+            image?.isTemplate = true
+            self.statusItem?.button?.image = image
         }
     }
 

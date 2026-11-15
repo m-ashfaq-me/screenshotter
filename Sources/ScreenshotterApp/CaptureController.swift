@@ -20,6 +20,8 @@ final class CaptureController: OverlayDelegate {
     private(set) var state: State = .idle
 
     var onCapture: ((CapturedRegion) -> Void)?
+    /// Text mode: the user selected text on the frozen screen.
+    var onTextCopied: ((String, NSScreen?) -> Void)?
     var onNeedsPermissions: (() -> Void)?
     /// Called before the screen is frozen, to get our own windows out of the way.
     var willBegin: (() -> Void)?
@@ -51,6 +53,11 @@ final class CaptureController: OverlayDelegate {
     /// cursor moves inside it, instead of snapping back to the smallest element.
     private var userStepped = false
     private var stepper = ScrollStepper()
+
+    // Text mode (T): select text on the frozen screen instead of an element.
+    private var textMode = false
+    private var textLines: [CGDirectDisplayID: [TextLine]] = [:]
+    private var textRequested: Set<CGDirectDisplayID> = []
 
     init(grabber: ScreenGrabber, settings: AppSettings) {
         self.grabber = grabber
@@ -103,6 +110,7 @@ final class CaptureController: OverlayDelegate {
         state = .selecting
         stepper = ScrollStepper()
         userStepped = false
+        textMode = false
         selectedIndex = nil
         currentWindow = nil
         accessibilityCandidates = []
@@ -160,7 +168,7 @@ final class CaptureController: OverlayDelegate {
     }
 
     private func pointerMoved(to point: CGPoint) {
-        guard state == .selecting, let display = displayID(containing: point) else { return }
+        guard state == .selecting, !textMode, let display = displayID(containing: point) else { return }
         cursor = point
         currentDisplay = display
 
@@ -224,6 +232,7 @@ final class CaptureController: OverlayDelegate {
     }
 
     private func render() {
+        guard !textMode else { return }
         for (id, overlay) in overlays {
             guard id == currentDisplay, let frame = frames[id], let index = selectedIndex, pool.candidates.indices.contains(index) else {
                 overlay.overlayView.setSelection(nil, label: nil)
@@ -231,11 +240,12 @@ final class CaptureController: OverlayDelegate {
                 continue
             }
             let candidate = pool.candidates[index]
-            var label = "\(Int(candidate.rect.width.rounded())) × \(Int(candidate.rect.height.rounded()))"
+            // No label in normal use. The debug view names the sources.
+            var label: String?
             if settings.showDebugCandidates {
-                label += "  \(candidate.sources.names.joined(separator: "+"))"
-                if let name = candidate.label { label += "  \(name)" }
-                label += "  [\(index + 1)/\(pool.candidates.count)]"
+                var text = candidate.sources.names.joined(separator: "+")
+                if let name = candidate.label { text += "  \(name)" }
+                label = text + "  [\(index + 1)/\(pool.candidates.count)]"
             }
             overlay.overlayView.setDebugCandidates(
                 settings.showDebugCandidates ? pool.candidates : [],
@@ -251,6 +261,9 @@ final class CaptureController: OverlayDelegate {
         guard index != selectedIndex else { return }
         selectedIndex = index
         userStepped = true
+        // A light trackpad tick per step, like a detent on a dial. Does
+        // nothing on hardware without haptics.
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         render()
     }
 
@@ -288,6 +301,9 @@ final class CaptureController: OverlayDelegate {
         overlays.removeAll()
         frames.removeAll()
         visualSources.removeAll()
+        textMode = false
+        textLines.removeAll()
+        textRequested.removeAll()
         windows.removeAll()
         accessibilityCandidates.removeAll()
         visualCandidates.removeAll()
@@ -328,5 +344,52 @@ final class CaptureController: OverlayDelegate {
     func overlayToggledDebug() {
         settings.showDebugCandidates.toggle()
         render()
+    }
+
+    // MARK: Text mode
+
+    func overlayToggledTextMode() {
+        guard state == .selecting else { return }
+        textMode.toggle()
+        let mouse = WindowSource.mouseLocation()
+        let hintDisplay = displayID(containing: mouse) ?? currentDisplay
+        for (id, overlay) in overlays {
+            overlay.overlayView.setMode(textMode ? .text : .elements, showingHint: id == hintDisplay)
+        }
+        if textMode {
+            readText(first: hintDisplay)
+        } else {
+            // Back to elements, for wherever the cursor is now.
+            pointerMoved(to: mouse)
+            render()
+        }
+    }
+
+    /// Finds the text on every display off the main thread, the display under
+    /// the cursor first. Done once per capture, and only if text mode is used.
+    private func readText(first: CGDirectDisplayID?) {
+        let session = session
+        let ordered = frames.values.sorted { a, _ in a.displayID == first }
+        for frame in ordered where !textRequested.contains(frame.displayID) {
+            textRequested.insert(frame.displayID)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let lines = TextRecognizer.lines(in: frame.image, size: frame.geometry.frame.size) ?? []
+                DispatchQueue.main.async {
+                    guard self.session == session, self.state == .selecting else { return }
+                    self.textLines[frame.displayID] = lines
+                    let overlay = self.overlays[frame.displayID]
+                    overlay?.overlayView.setTextLines(lines, showingHint: overlay?.isKeyWindow == true)
+                }
+            }
+        }
+    }
+
+    func overlay(_ displayID: CGDirectDisplayID, copiedText text: String) {
+        guard state == .selecting else { return }
+        let screen = frames[displayID]?.screen
+        Log.info("copied \(text.count) characters of text")
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        end()
+        onTextCopied?(text, screen)
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 /// The floating thumbnail shown after a capture. Drag it into another app,
 /// click it to open in Preview, or use the buttons that appear on hover. It
@@ -64,12 +65,24 @@ final class PreviewController {
         self.panel = panel
         self.view = view
 
+        // Slides in from the screen edge, like the system screenshot thumbnail.
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !reduceMotion {
+            var start = frame
+            start.origin.x += 28
+            panel.setFrame(start, display: false)
+        }
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.18
+            context.duration = reduceMotion ? 0.18 : 0.32
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
             panel.animator().alphaValue = 1
+            if !reduceMotion { panel.animator().setFrame(frame, display: true) }
         }
+        // The capture is already on the clipboard at this point. Say so, then
+        // get out of the way so the thumbnail is clean to look at and drag.
+        view.showMessage("Copied", hideAfter: 1.8)
         scheduleDismiss()
     }
 
@@ -112,14 +125,18 @@ final class PreviewController {
             flash("Saved to \(settings.saveFolder.lastPathComponent)")
         } catch {
             Log.info("save failed: \(error.localizedDescription)")
-            flash("Could not save")
+            flash("Could not save", failed: true)
         }
     }
 
-    private func flash(_ message: String) {
-        view?.showMessage(message)
+    private func flash(_ message: String, failed: Bool = false) {
+        if failed {
+            view?.showMessage(message, symbol: "exclamationmark.triangle.fill", tint: .systemYellow)
+        } else {
+            view?.showMessage(message)
+        }
         dismissTimer?.invalidate()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
             self?.dismiss(animated: true)
         }
     }
@@ -148,7 +165,10 @@ final class PreviewView: NSView, NSDraggingSource {
     private let result: CaptureResult
     private let imageView = NSImageView()
     private let buttonBar = NSVisualEffectView()
-    private let messageLabel = NSTextField(labelWithString: "")
+    private let toast = NSVisualEffectView()
+    private let toastIcon = NSImageView()
+    private let toastLabel = NSTextField(labelWithString: "")
+    private var toastGeneration = 0
     private var mouseDownLocation: CGPoint?
 
     init(frame: NSRect, result: CaptureResult) {
@@ -189,16 +209,42 @@ final class PreviewView: NSView, NSDraggingSource {
         buttonBar.addSubview(buttons)
         addSubview(buttonBar)
 
-        messageLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        messageLabel.textColor = .white
-        messageLabel.alignment = .center
-        messageLabel.drawsBackground = true
-        messageLabel.backgroundColor = NSColor.black.withAlphaComponent(0.6)
-        messageLabel.frame = bounds
-        messageLabel.autoresizingMask = [.width, .height]
-        messageLabel.isHidden = true
-        messageLabel.cell?.usesSingleLineMode = true
-        addSubview(messageLabel)
+        // Confirmation toast: a frosted capsule with a symbol and a word,
+        // resting on the lower edge of the thumbnail.
+        toastIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        toastIcon.translatesAutoresizingMaskIntoConstraints = false
+        toastLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        toastLabel.textColor = .white
+        toastLabel.lineBreakMode = .byTruncatingTail
+        toastLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let toastStack = NSStackView(views: [toastIcon, toastLabel])
+        toastStack.orientation = .horizontal
+        toastStack.spacing = 5
+        toastStack.edgeInsets = NSEdgeInsets(top: 0, left: 9, bottom: 0, right: 11)
+        toastStack.translatesAutoresizingMaskIntoConstraints = false
+
+        toast.material = .hudWindow
+        toast.blendingMode = .withinWindow
+        toast.state = .active
+        toast.wantsLayer = true
+        toast.layer?.cornerRadius = 13
+        toast.layer?.masksToBounds = true
+        toast.translatesAutoresizingMaskIntoConstraints = false
+        toast.alphaValue = 0
+        toast.addSubview(toastStack)
+        addSubview(toast)
+
+        NSLayoutConstraint.activate([
+            toastStack.leadingAnchor.constraint(equalTo: toast.leadingAnchor),
+            toastStack.trailingAnchor.constraint(equalTo: toast.trailingAnchor),
+            toastStack.topAnchor.constraint(equalTo: toast.topAnchor),
+            toastStack.bottomAnchor.constraint(equalTo: toast.bottomAnchor),
+            toast.heightAnchor.constraint(equalToConstant: 26),
+            toast.centerXAnchor.constraint(equalTo: centerXAnchor),
+            toast.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            toast.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -12),
+        ])
 
         NSLayoutConstraint.activate([
             buttons.leadingAnchor.constraint(equalTo: buttonBar.leadingAnchor),
@@ -227,13 +273,44 @@ final class PreviewView: NSView, NSDraggingSource {
         return button
     }
 
-    func showMessage(_ text: String) {
-        messageLabel.stringValue = text
-        // Centre the single line vertically by padding the frame.
-        let height: CGFloat = 20
-        messageLabel.frame = NSRect(x: 0, y: (bounds.height - height) / 2, width: bounds.width, height: height)
-        messageLabel.isHidden = false
-        buttonBar.isHidden = true
+    /// Shows the toast. With `hideAfter` it fades away by itself; without, it
+    /// stays until the thumbnail is dismissed.
+    func showMessage(
+        _ text: String,
+        symbol: String = "checkmark.circle.fill",
+        tint: NSColor = .systemGreen,
+        hideAfter: TimeInterval? = nil
+    ) {
+        toastLabel.stringValue = text
+        toastIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        toastIcon.contentTintColor = tint
+        toastGeneration += 1
+        let generation = toastGeneration
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.16
+            toast.animator().alphaValue = 1
+        }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let layer = toast.layer {
+            // Rises into place with a small settle.
+            let rise = CASpringAnimation(keyPath: "transform.translation.y")
+            rise.fromValue = -10
+            rise.toValue = 0
+            rise.mass = 1
+            rise.stiffness = 380
+            rise.damping = 24
+            rise.duration = rise.settlingDuration
+            layer.add(rise, forKey: "rise")
+        }
+
+        guard let hideAfter else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + hideAfter) { [weak self] in
+            guard let self, self.toastGeneration == generation else { return }
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.25
+                self.toast.animator().alphaValue = 0
+            }
+        }
     }
 
     @objc private func copyPressed() { onCopy?() }

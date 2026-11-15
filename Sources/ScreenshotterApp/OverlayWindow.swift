@@ -11,6 +11,10 @@ protocol OverlayDelegate: AnyObject {
     func overlayCancelled()
     func overlayStepped(_ direction: StepDirection)
     func overlayToggledDebug()
+    /// T was pressed: switch between picking elements and selecting text.
+    func overlayToggledTextMode()
+    /// The user selected text on this display and let go.
+    func overlay(_ displayID: CGDirectDisplayID, copiedText text: String)
 }
 
 /// A borderless window covering one display, showing that display's frozen
@@ -64,22 +68,79 @@ final class OverlayView: NSView {
     private let imageLayer = CALayer()
     private let dimLayer = CAShapeLayer()
     private let debugLayer = CALayer()
+    /// Text mode: a second copy of the frame above the dimming, masked to the
+    /// lines of text, so text stays at full brightness while the rest recedes.
+    private let textLiftLayer = CALayer()
+    private let textMaskLayer = CAShapeLayer()
+    private let textSelectionLayer = CAShapeLayer()
     private let borderLayer = CAShapeLayer()
     private let labelLayer = CATextLayer()
-    private let hintLayer = CATextLayer()
+    private let hintBanner: HintBanner
+    private let image: CGImage
     private let scale: CGFloat
+
+    enum Mode { case elements, text }
+    private(set) var mode: Mode = .elements
+    /// Lines of text on this display, display-local points. `nil` until read.
+    private var textLines: [TextLine]?
+    private var textAnchor: CGPoint?
+    private var textRanges: TextSelection.Ranges = [:]
+    private var isDraggingText = false
+
+    private enum Hint {
+        static let cancel = HintBanner.Item(glyph: .key("esc"), label: "Cancel")
+        static let elements: [HintBanner.Item] = [
+            .init(glyph: .symbol("arrow.up.and.down"), label: "Scroll to resize"),
+            .init(glyph: .symbol("cursorarrow.click"), label: "Click to capture"),
+            .init(glyph: .key("T"), label: "Text"),
+            cancel,
+        ]
+        static let reading: [HintBanner.Item] = [.init(glyph: .symbol("text.viewfinder"), label: "Reading text…")]
+        static let text: [HintBanner.Item] = [
+            .init(glyph: .symbol("character.cursor.ibeam"), label: "Drag across text to copy"),
+            .init(glyph: .key("T"), label: "Elements"),
+            cancel,
+        ]
+        static let noText: [HintBanner.Item] = [
+            .init(glyph: .symbol("text.viewfinder"), label: "No text on this screen"),
+            .init(glyph: .key("T"), label: "Elements"),
+            cancel,
+        ]
+    }
 
     private var selection: CGRect?        // display-local points, top-left origin
     private var selectionLabel: String?
+    /// True while an outline is on screen, so the next selection can glide
+    /// from it instead of appearing from nowhere.
+    private var hasVisibleSelection = false
+
+    /// One spring drives every move of the highlight: quick, with a barely
+    /// visible settle, so stepping feels physical without bouncing.
+    private enum Motion {
+        static let cornerRadius: CGFloat = 6
+        static let animationKey = "selection"
+
+        static func spring(_ keyPath: String) -> CASpringAnimation {
+            let spring = CASpringAnimation(keyPath: keyPath)
+            spring.mass = 1
+            spring.stiffness = 420
+            spring.damping = 36
+            spring.duration = spring.settlingDuration
+            return spring
+        }
+
+        static var isReduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    }
     private var debugCandidates: [Candidate] = []
     private var debugOrigin: CGPoint = .zero
 
     private static let labelFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-    private static let hintFont = NSFont.systemFont(ofSize: 12, weight: .medium)
 
     init(frame: NSRect, image: CGImage, scale: CGFloat, displayID: CGDirectDisplayID) {
         self.scale = scale
         self.displayID = displayID
+        self.image = image
+        hintBanner = HintBanner(scale: scale)
         super.init(frame: frame)
 
         // Layer-hosting view: we own the layer tree.
@@ -97,19 +158,31 @@ final class OverlayView: NSView {
         dimLayer.fillColor = NSColor.black.withAlphaComponent(0.32).cgColor
         root.addSublayer(dimLayer)
 
+        textLiftLayer.contents = image
+        textLiftLayer.contentsGravity = .resize
+        textLiftLayer.magnificationFilter = .nearest
+        textLiftLayer.mask = textMaskLayer
+        textLiftLayer.isHidden = true
+        root.addSublayer(textLiftLayer)
+
+        // The same idea as selected text in a document: the accent colour,
+        // translucent, over the words.
+        textSelectionLayer.fillColor = NSColor.controlAccentColor.withAlphaComponent(0.38).cgColor
+        textSelectionLayer.isHidden = true
+        root.addSublayer(textSelectionLayer)
+
         root.addSublayer(debugLayer)
 
         borderLayer.fillColor = nil
         borderLayer.strokeColor = NSColor.controlAccentColor.cgColor
         borderLayer.lineWidth = 2
+        borderLayer.lineJoin = .round
         root.addSublayer(borderLayer)
 
         configure(labelLayer, font: Self.labelFont)
         root.addSublayer(labelLayer)
 
-        configure(hintLayer, font: Self.hintFont)
-        hintLayer.string = "  Scroll to resize  ·  Click to capture  ·  Esc to cancel  "
-        root.addSublayer(hintLayer)
+        root.addSublayer(hintBanner.layer)
 
         let options: NSTrackingArea.Options = [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect]
         addTrackingArea(NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil))
@@ -131,68 +204,261 @@ final class OverlayView: NSView {
     // MARK: Updates from the controller
 
     func setSelection(_ rect: CGRect?, label: String?) {
+        let moved = !Self.isSame(rect, selection)
         selection = rect
         selectionLabel = label
-        redraw()
+        if moved {
+            applySelection(animated: window != nil)
+        } else if let rect, mode == .elements {
+            // Same box, possibly new text. Leave any animation in flight alone.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layoutLabel(around: Geometry.viewRect(fromLocal: rect, viewHeight: bounds.height), animated: false)
+            CATransaction.commit()
+        }
+    }
+
+    private static func isSame(_ a: CGRect?, _ b: CGRect?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case let (a?, b?):
+            return abs(a.minX - b.minX) < 0.25 && abs(a.minY - b.minY) < 0.25
+                && abs(a.width - b.width) < 0.25 && abs(a.height - b.height) < 0.25
+        default: return false
+        }
     }
 
     /// Candidates in global points; `origin` is this display's global origin.
     func setDebugCandidates(_ candidates: [Candidate], displayOrigin origin: CGPoint) {
         debugCandidates = candidates
         debugOrigin = origin
-        redraw()
+        redrawDebug()
     }
 
+    /// Shows the hint for the current mode near the bottom of this display. It
+    /// fades after a moment unless it reports something still in progress.
     func showHint() {
-        let size = (hintLayer.string as? String ?? "").size(withAttributes: [.font: Self.hintFont])
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        hintLayer.frame = CGRect(
-            x: ((bounds.width - size.width) / 2).rounded(), y: 56,
-            width: ceil(size.width), height: ceil(size.height) + 6
-        )
-        hintLayer.opacity = 1
-        hintLayer.isHidden = false
-        CATransaction.commit()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-            self?.hintLayer.opacity = 0   // implicit fade
+        switch (mode, textLines) {
+        case (.elements, _):
+            hintBanner.show(Hint.elements, in: bounds, over: image)
+        case (.text, nil):
+            // Stays up until the text is in.
+            hintBanner.show(Hint.reading, in: bounds, over: image, stays: true)
+        case let (.text, lines?):
+            hintBanner.show(lines.isEmpty ? Hint.noText : Hint.text, in: bounds, over: image)
         }
     }
 
-    override func layout() {
-        super.layout()
-        redraw()
+    // MARK: Text mode
+
+    func setMode(_ newMode: Mode, showingHint: Bool) {
+        guard newMode != mode else { return }
+        mode = newMode
+        clearTextSelection()
+        applySelection(animated: false)
+        redrawDebug()
+        applyTextLines(animated: true)
+        window?.invalidateCursorRects(for: self)
+        (mode == .text ? NSCursor.iBeam : NSCursor.crosshair).set()
+        if showingHint { showHint() }
     }
 
-    private func redraw() {
+    /// The text found on this display, in display-local points.
+    func setTextLines(_ lines: [TextLine], showingHint: Bool) {
+        textLines = lines
+        clearTextSelection()
+        applyTextLines(animated: true)
+        if showingHint, mode == .text { showHint() }
+    }
+
+    /// Brings the lines of text back to full brightness above the dimming.
+    private func applyTextLines(animated: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
+        guard mode == .text, let lines = textLines, !lines.isEmpty else {
+            textLiftLayer.isHidden = true
+            return
+        }
+        let path = CGMutablePath()
+        for line in lines {
+            let rect = Geometry.viewRect(fromLocal: line.rect, viewHeight: bounds.height).insetBy(dx: -4, dy: -2)
+            path.addRoundedRect(in: rect, cornerWidth: min(4, rect.height / 2), cornerHeight: min(4, rect.height / 2))
+        }
+        textMaskLayer.frame = bounds
+        textMaskLayer.path = path
+        let wasHidden = textLiftLayer.isHidden
+        textLiftLayer.isHidden = false
+        if animated, wasHidden, !Motion.isReduced {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = 0.18
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            textLiftLayer.add(fade, forKey: "appear")
+        }
+    }
+
+    /// Selects from one point to another (display-local points), as a drag does.
+    func selectText(from start: CGPoint, to end: CGPoint) {
+        guard mode == .text, let lines = textLines else { return }
+        setTextRanges(TextSelection.select(lines, from: start, to: end))
+    }
+
+    private func setTextRanges(_ ranges: TextSelection.Ranges) {
+        guard ranges != textRanges else { return }
+        textRanges = ranges
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let path = CGMutablePath()
+        for rect in TextSelection.highlightRects(of: ranges, in: textLines ?? []) {
+            let viewRect = Geometry.viewRect(fromLocal: rect, viewHeight: bounds.height).insetBy(dx: -2, dy: -1)
+            path.addRoundedRect(in: viewRect, cornerWidth: min(3, viewRect.height / 2), cornerHeight: min(3, viewRect.height / 2))
+        }
+        textSelectionLayer.frame = bounds
+        textSelectionLayer.path = path
+        textSelectionLayer.isHidden = ranges.isEmpty
+        CATransaction.commit()
+    }
+
+    private func clearTextSelection() {
+        textAnchor = nil
+        isDraggingText = false
+        setTextRanges([:])
+    }
+
+    private func finishTextSelection() {
+        let text = TextSelection.text(of: textRanges, in: textLines ?? [])
+        guard !text.isEmpty else {
+            clearTextSelection()
+            return
+        }
+        delegate?.overlay(displayID, copiedText: text)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, !Motion.isReduced else { return }
+        // The dimming eases in instead of snapping on with the overlay.
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.18
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        dimLayer.add(fade, forKey: "appear")
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         imageLayer.frame = bounds
         dimLayer.frame = bounds
         debugLayer.frame = bounds
         borderLayer.frame = bounds
+        textLiftLayer.frame = bounds
+        CATransaction.commit()
+        applySelection(animated: false)
+        applyTextLines(animated: false)
+        redrawDebug()
+    }
 
-        let dim = CGMutablePath()
-        dim.addRect(bounds)
+    // MARK: Drawing
 
-        if let selection {
-            let rect = Geometry.viewRect(fromLocal: selection, viewHeight: bounds.height)
-            dim.addRect(rect)
-            // Outline just outside the selection so its contents stay clean,
-            // pulled inside where the selection touches the screen edge.
-            let outline = rect.insetBy(dx: -1, dy: -1).intersection(bounds.insetBy(dx: 1, dy: 1))
-            borderLayer.path = CGPath(rect: outline, transform: nil)
-            borderLayer.isHidden = false
-            layoutLabel(around: rect)
-        } else {
+    private static func roundedPath(_ rect: CGRect) -> CGPath {
+        let radius = min(Motion.cornerRadius, max(0, min(rect.width, rect.height) / 2))
+        return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    }
+
+    /// The whole view with a hole where the selection is (even-odd fill).
+    private static func dimPath(bounds: CGRect, hole: CGRect?) -> CGPath {
+        let path = CGMutablePath()
+        path.addRect(bounds)
+        if let hole, hole.width > 0, hole.height > 0 { path.addPath(roundedPath(hole)) }
+        return path
+    }
+
+    /// Moves the dimming hole, the outline and the label to the current
+    /// selection. When animated, each glides from wherever it is on screen
+    /// right now, so a new step can interrupt the previous one mid-flight.
+    private func applySelection(animated requested: Bool) {
+        let animated = requested && !Motion.isReduced
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        // Text mode dims the whole screen evenly; there is no element outline.
+        guard mode == .elements, let selection else {
+            dimLayer.removeAnimation(forKey: Motion.animationKey)
+            borderLayer.removeAnimation(forKey: Motion.animationKey)
+            dimLayer.path = Self.dimPath(bounds: bounds, hole: nil)
             borderLayer.isHidden = true
             labelLayer.isHidden = true
+            hasVisibleSelection = false
+            return
         }
-        dimLayer.path = dim
+
+        let rect = Geometry.viewRect(fromLocal: selection, viewHeight: bounds.height)
+        // Outline just outside the selection so its contents stay clean,
+        // pulled inside where the selection touches the screen edge.
+        var outline = rect.insetBy(dx: -1, dy: -1).intersection(bounds.insetBy(dx: 1, dy: 1))
+        if outline.isNull || outline.isEmpty { outline = rect }
+
+        let newDim = Self.dimPath(bounds: bounds, hole: rect)
+        let newBorder = Self.roundedPath(outline)
+
+        var fromDim: CGPath?
+        var fromBorder: CGPath?
+        if animated {
+            if hasVisibleSelection {
+                fromDim = dimLayer.presentation()?.path ?? dimLayer.path
+                fromBorder = borderLayer.presentation()?.path ?? borderLayer.path
+            } else {
+                // First appearance: settle inward from slightly larger.
+                let start = rect.insetBy(dx: -10, dy: -10)
+                fromDim = Self.dimPath(bounds: bounds, hole: start)
+                fromBorder = Self.roundedPath(start)
+            }
+        }
+
+        dimLayer.path = newDim
+        borderLayer.path = newBorder
+        borderLayer.isHidden = false
+
+        if animated, let fromDim, let fromBorder {
+            let dimSpring = Motion.spring("path")
+            dimSpring.fromValue = fromDim
+            dimSpring.toValue = newDim
+            dimLayer.add(dimSpring, forKey: Motion.animationKey)
+
+            let borderSpring = Motion.spring("path")
+            borderSpring.fromValue = fromBorder
+            borderSpring.toValue = newBorder
+            borderLayer.add(borderSpring, forKey: Motion.animationKey)
+
+            if !hasVisibleSelection {
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 0
+                fade.toValue = 1
+                fade.duration = 0.14
+                borderLayer.add(fade, forKey: "appear")
+            }
+        } else {
+            dimLayer.removeAnimation(forKey: Motion.animationKey)
+            borderLayer.removeAnimation(forKey: Motion.animationKey)
+        }
+        layoutLabel(around: rect, animated: animated && hasVisibleSelection)
+        hasVisibleSelection = true
+    }
+
+    private func redrawDebug() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
 
         debugLayer.sublayers = nil
+        guard mode == .elements else { return }
         for candidate in debugCandidates {
             let local = candidate.rect.offsetBy(dx: -debugOrigin.x, dy: -debugOrigin.y)
             let shape = CAShapeLayer()
@@ -206,7 +472,8 @@ final class OverlayView: NSView {
         }
     }
 
-    private func layoutLabel(around rect: CGRect) {
+    /// Call inside a transaction with actions disabled.
+    private func layoutLabel(around rect: CGRect, animated: Bool) {
         guard let text = selectionLabel else {
             labelLayer.isHidden = true
             return
@@ -224,9 +491,27 @@ final class OverlayView: NSView {
         if rect.minX <= 1 && rect.maxX >= bounds.width - 1 { x = rect.minX + 8 }
         x = min(max(x, 4), bounds.width - width - 4)
 
+        let wasHidden = labelLayer.isHidden
+        let oldPosition = labelLayer.presentation()?.position ?? labelLayer.position
+
         labelLayer.string = padded
         labelLayer.frame = CGRect(x: x.rounded(), y: y.rounded(), width: width, height: height)
+        labelLayer.cornerRadius = height / 2
         labelLayer.isHidden = false
+
+        if animated, !wasHidden {
+            // The size label rides along with the outline.
+            let spring = Motion.spring("position")
+            spring.fromValue = NSValue(point: oldPosition)
+            spring.toValue = NSValue(point: labelLayer.position)
+            labelLayer.add(spring, forKey: Motion.animationKey)
+        } else if animated {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = 0.14
+            labelLayer.add(fade, forKey: "appear")
+        }
     }
 
     /// Debug colours: blue window, green accessibility, orange visual, gray
@@ -249,21 +534,54 @@ final class OverlayView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        guard mode == .elements else { return }
         delegate?.overlay(displayID, pointerMovedTo: localPoint(event))
     }
 
     override func mouseEntered(with event: NSEvent) {
         window?.makeKey()
+        guard mode == .elements else { return }
         delegate?.overlay(displayID, pointerMovedTo: localPoint(event))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard mode == .text else { return }
+        clearTextSelection()
+        textAnchor = localPoint(event)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        delegate?.overlay(displayID, pointerMovedTo: localPoint(event))
+        guard mode == .text else {
+            delegate?.overlay(displayID, pointerMovedTo: localPoint(event))
+            return
+        }
+        guard let anchor = textAnchor else { return }
+        let point = localPoint(event)
+        // A few points of slack, so a click with a shaky hand is not a drag.
+        if !isDraggingText, hypot(point.x - anchor.x, point.y - anchor.y) < 3 { return }
+        isDraggingText = true
+        selectText(from: anchor, to: point)
     }
 
     override func mouseUp(with event: NSEvent) {
-        delegate?.overlay(displayID, pointerMovedTo: localPoint(event))
-        delegate?.overlayConfirmed()
+        guard mode == .text else {
+            delegate?.overlay(displayID, pointerMovedTo: localPoint(event))
+            delegate?.overlayConfirmed()
+            return
+        }
+        defer { textAnchor = nil; isDraggingText = false }
+        if isDraggingText {
+            finishTextSelection()
+            return
+        }
+        // Double click takes a word, triple click a line, as in a document.
+        // A single click does nothing: nothing was chosen yet.
+        guard event.clickCount >= 2, let lines = textLines,
+              let position = TextSelection.position(at: localPoint(event), in: lines, maxDistance: 6)
+        else { return }
+        let lastWord = lines[position.line].words.count - 1
+        setTextRanges([position.line: event.clickCount == 2 ? position.word...position.word : 0...lastWord])
+        finishTextSelection()
     }
 
     override func rightMouseUp(with event: NSEvent) {
@@ -271,20 +589,26 @@ final class OverlayView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        guard mode == .elements else { return }
         delegate?.overlayScrolled(event)
     }
 
+    private var modeCursor: NSCursor { mode == .text ? .iBeam : .crosshair }
+
     override func cursorUpdate(with event: NSEvent) {
-        NSCursor.crosshair.set()
+        modeCursor.set()
     }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .crosshair)
+        addCursorRect(bounds, cursor: modeCursor)
     }
 
     override func keyDown(with event: NSEvent) {
-        switch Int(event.keyCode) {
-        case 53: delegate?.overlayCancelled()                   // Esc
+        let key = Int(event.keyCode)
+        if key == 53 { delegate?.overlayCancelled(); return }           // Esc
+        if key == 17 { delegate?.overlayToggledTextMode(); return }     // T
+        guard mode == .elements else { return }
+        switch key {
         case 36, 76, 49: delegate?.overlayConfirmed()           // Return, Enter, Space
         case 126, 24, 69: delegate?.overlayStepped(.larger)     // Up, =, keypad +
         case 125, 27, 78: delegate?.overlayStepped(.smaller)    // Down, -, keypad -

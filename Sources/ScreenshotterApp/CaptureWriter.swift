@@ -57,6 +57,12 @@ enum CaptureWriter {
         pasteboard.writeObjects([item])
     }
 
+    static func copyTextToClipboard(_ text: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
     /// Copies the capture into `folder` and returns where it went.
     @discardableResult
     static func save(_ result: CaptureResult, to folder: URL) throws -> URL {

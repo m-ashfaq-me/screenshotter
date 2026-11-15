@@ -20,10 +20,17 @@ The capture goes to the clipboard and appears as a floating thumbnail you can dr
 |---|---|
 | Scroll, ↑ ↓, + − | Larger or smaller selection |
 | Click, Return, Space | Capture |
+| T | Text mode: select text instead of an element |
 | Esc, right click, hotkey again | Cancel |
 | D | Show every candidate, colour coded by source |
 
 After a capture: drag the thumbnail into another app, click it to open in Preview, or hover for copy, save and close.
+
+### Text mode
+
+Press **T** on the frozen screen to copy text instead of taking a picture. The text on screen stays bright while everything else dims, so you can see what can be selected. Drag across it as you would in a document and let go: the selection is copied as plain text and the overlay closes. Double-click copies a word, triple-click a line. **T** again returns to elements.
+
+The text is read on this Mac with the Vision framework. The copy keeps line breaks, blank lines and indentation as closely as it can, and leaves out text in a neighbouring column such as a sidebar.
 
 ## Build and run
 
@@ -63,6 +70,8 @@ Sources/
     CandidatePool.swift   filter, merge, sort, step
     ScrollStepper.swift   wheel and trackpad events to dial steps
     WindowPicker.swift    frontmost real window under a point
+    TextLayout.swift      recognised text pieces back into laid-out plain text
+    TextSelection.swift   drag-to-select over recognised lines and words
     EdgeMap.swift         grayscale, downscale, edge filter (Accelerate)
     OutwardWalk.swift     enclosing boxes from the cursor
   ScreenshotterApp/       the app
@@ -75,6 +84,8 @@ Sources/
     OverlayWindow.swift   frozen frame, highlight, events
     CaptureWriter.swift   PNG, clipboard, files
     PreviewPanel.swift    floating thumbnail, drag out
+    TextRecognizer.swift  lines and words on the frozen screen (Vision)
+    Toast.swift           short confirmation after copying text
     Settings.swift        preferences and the settings window
     CandidateDumper.swift, UISnapshots.swift   remote checks, see below
 Tests/ScreenshotterCoreTests/
@@ -112,7 +123,7 @@ Logs go to stderr and to the unified log under the subsystem `dev.screenshotter`
 
 ## Scope
 
-Element screenshots with scroll, and nothing else: no annotation, long-page capture, recording, OCR or cloud upload.
+Element screenshots with scroll, plus selecting text on the frozen screen. No annotation, long-page capture, recording or cloud upload.
 
 ## License
 

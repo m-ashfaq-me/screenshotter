@@ -1,0 +1,199 @@
+import AppKit
+import CoreImage
+import QuartzCore
+
+/// The hint at the bottom of the overlay, styled like the system's own HUDs:
+/// a frosted dark capsule with a hairline edge, and each action shown as a
+/// keycap or symbol followed by a short label.
+///
+/// It is built from plain layers, not `NSVisualEffectView`, because the
+/// overlay is a single layer tree showing a still image: the frosted look
+/// comes from blurring the part of that image the capsule covers.
+@MainActor
+final class HintBanner {
+    struct Item {
+        enum Glyph {
+            case key(String)        // a keyboard key, drawn as a keycap
+            case symbol(String)     // an SF Symbol name
+        }
+        var glyph: Glyph
+        var label: String
+    }
+
+    /// Add this to the overlay's layer tree.
+    let layer = CALayer()
+
+    private let clip = CALayer()
+    private let blur = CALayer()
+    private let tint = CALayer()
+    private let content = CALayer()
+    private let scale: CGFloat
+    private var generation = 0
+
+    private static let height: CGFloat = 36
+    private static let labelFont = NSFont.systemFont(ofSize: 13, weight: .medium)
+    private static let keyFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    private static let ciContext = CIContext(options: [.cacheIntermediates: false])
+
+    init(scale: CGFloat) {
+        self.scale = scale
+        layer.isHidden = true
+        layer.shadowColor = NSColor.black.cgColor
+        layer.shadowOpacity = 0.28
+        layer.shadowRadius = 14
+        layer.shadowOffset = CGSize(width: 0, height: -4)
+
+        clip.masksToBounds = true
+        clip.cornerCurve = .continuous
+        clip.borderWidth = 0.5
+        clip.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        layer.addSublayer(clip)
+
+        blur.contentsGravity = .resize
+        clip.addSublayer(blur)
+        // Dark enough for white text over any screen content.
+        tint.backgroundColor = NSColor(white: 0.10, alpha: 0.72).cgColor
+        clip.addSublayer(tint)
+        clip.addSublayer(content)
+    }
+
+    /// Shows `items` centred near the bottom of `bounds` (the overlay view,
+    /// origin bottom-left). `image` is the frozen frame behind the overlay.
+    /// The banner fades after a moment unless `stays` is true.
+    func show(_ items: [Item], in bounds: CGRect, over image: CGImage, stays: Bool = false) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        content.sublayers = nil
+        var x: CGFloat = 14
+        for (index, item) in items.enumerated() {
+            if index > 0 { x += 18 }
+            let glyph = makeGlyph(item.glyph)
+            glyph.frame.origin = CGPoint(x: x, y: ((Self.height - glyph.bounds.height) / 2).rounded())
+            content.addSublayer(glyph)
+            x += glyph.bounds.width + 7
+
+            let label = makeText(item.label, font: Self.labelFont, color: NSColor.white.withAlphaComponent(0.92))
+            label.frame.origin = CGPoint(x: x, y: ((Self.height - label.bounds.height) / 2).rounded())
+            content.addSublayer(label)
+            x += label.bounds.width
+        }
+        let width = ceil(x + 16)
+
+        let frame = CGRect(x: ((bounds.width - width) / 2).rounded(), y: 64, width: width, height: Self.height)
+        let local = CGRect(origin: .zero, size: frame.size)
+        layer.frame = frame
+        layer.shadowPath = CGPath(roundedRect: local, cornerWidth: Self.height / 2, cornerHeight: Self.height / 2, transform: nil)
+        clip.frame = local
+        clip.cornerRadius = Self.height / 2
+        blur.frame = local
+        tint.frame = local
+        content.frame = local
+        blur.contents = Self.frosted(image, under: frame, viewHeight: bounds.height, scale: scale)
+
+        let wasHidden = layer.isHidden || layer.opacity == 0
+        layer.isHidden = false
+        layer.opacity = 1
+        CATransaction.commit()
+
+        if wasHidden {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = 0.2
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(fade, forKey: "appear")
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                let rise = CASpringAnimation(keyPath: "transform.translation.y")
+                rise.fromValue = -8
+                rise.toValue = 0
+                rise.mass = 1
+                rise.stiffness = 380
+                rise.damping = 30
+                rise.duration = rise.settlingDuration
+                layer.add(rise, forKey: "rise")
+            }
+        }
+
+        generation += 1
+        let shown = generation
+        guard !stays else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.generation == shown else { return }
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.35)
+            self.layer.opacity = 0
+            CATransaction.commit()
+        }
+    }
+
+    // MARK: Pieces
+
+    private func makeText(_ string: String, font: NSFont, color: NSColor) -> CATextLayer {
+        let text = CATextLayer()
+        let size = string.size(withAttributes: [.font: font])
+        text.string = string
+        text.font = font
+        text.fontSize = font.pointSize
+        text.foregroundColor = color.cgColor
+        text.alignmentMode = .center
+        text.contentsScale = scale
+        text.bounds = CGRect(x: 0, y: 0, width: ceil(size.width), height: ceil(size.height))
+        text.anchorPoint = .zero
+        return text
+    }
+
+    private func makeGlyph(_ glyph: Item.Glyph) -> CALayer {
+        switch glyph {
+        case let .key(name):
+            // A keycap: a lighter rounded square with the key's legend.
+            let legend = makeText(name, font: Self.keyFont, color: .white)
+            let cap = CALayer()
+            let width = max(20, legend.bounds.width + 10)
+            cap.bounds = CGRect(x: 0, y: 0, width: width, height: 20)
+            cap.anchorPoint = .zero
+            cap.cornerRadius = 5
+            cap.cornerCurve = .continuous
+            cap.backgroundColor = NSColor.white.withAlphaComponent(0.17).cgColor
+            cap.borderWidth = 0.5
+            cap.borderColor = NSColor.white.withAlphaComponent(0.2).cgColor
+            legend.frame.origin = CGPoint(x: ((width - legend.bounds.width) / 2).rounded(), y: ((20 - legend.bounds.height) / 2).rounded())
+            cap.addSublayer(legend)
+            return cap
+        case let .symbol(name):
+            let holder = CALayer()
+            holder.anchorPoint = .zero
+            let configuration = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+            guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) else {
+                return holder
+            }
+            var rect = CGRect(origin: .zero, size: symbol.size)
+            holder.bounds = rect
+            // Template image used as a mask, so the symbol takes our colour.
+            let mask = CALayer()
+            mask.frame = rect
+            mask.contentsScale = scale
+            mask.contents = symbol.cgImage(forProposedRect: &rect, context: nil, hints: [.ctm: AffineTransform(scale: scale)])
+            holder.backgroundColor = NSColor.white.withAlphaComponent(0.92).cgColor
+            holder.mask = mask
+            return holder
+        }
+    }
+
+    /// The part of the frozen frame under the banner, blurred and saturated
+    /// the way the system's materials treat what is behind them.
+    private static func frosted(_ image: CGImage, under frame: CGRect, viewHeight: CGFloat, scale: CGFloat) -> CGImage? {
+        let pixels = CGRect(
+            x: frame.minX * scale, y: frame.minY * scale,   // Core Image is bottom-left too
+            width: frame.width * scale, height: frame.height * scale
+        ).integral
+        let source = CIImage(cgImage: image)
+        guard source.extent.contains(pixels) else { return nil }
+        let blurred = source
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 18 * scale])
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.6])
+            .cropped(to: pixels)
+        return ciContext.createCGImage(blurred, from: pixels)
+    }
+}
