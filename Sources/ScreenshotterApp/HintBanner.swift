@@ -57,10 +57,11 @@ final class HintBanner {
         clip.addSublayer(content)
     }
 
-    /// Shows `items` centred near the bottom of `bounds` (the overlay view,
-    /// origin bottom-left). `image` is the frozen frame behind the overlay.
+    /// Shows `items` centred near the bottom of `area`: the part of the
+    /// overlay view (origin bottom-left) not covered by the Dock or the menu
+    /// bar in the frozen frame. `image` is that frozen frame.
     /// The banner fades after a moment unless `stays` is true.
-    func show(_ items: [Item], in bounds: CGRect, over image: CGImage, stays: Bool = false) {
+    func show(_ items: [Item], in area: CGRect, over image: CGImage, stays: Bool = false) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
@@ -80,7 +81,10 @@ final class HintBanner {
         }
         let width = ceil(x + 16)
 
-        let frame = CGRect(x: ((bounds.width - width) / 2).rounded(), y: 64, width: width, height: Self.height)
+        // Clear of the Dock when there is one below; otherwise the same
+        // distance from the screen edge as the system's own HUDs.
+        let lift: CGFloat = area.minY > 0 ? 20 : 64
+        let frame = CGRect(x: (area.midX - width / 2).rounded(), y: (area.minY + lift).rounded(), width: width, height: Self.height)
         let local = CGRect(origin: .zero, size: frame.size)
         layer.frame = frame
         layer.shadowPath = CGPath(roundedRect: local, cornerWidth: Self.height / 2, cornerHeight: Self.height / 2, transform: nil)
@@ -89,7 +93,7 @@ final class HintBanner {
         blur.frame = local
         tint.frame = local
         content.frame = local
-        blur.contents = Self.frosted(image, under: frame, viewHeight: bounds.height, scale: scale)
+        blur.contents = Self.frosted(image, under: frame, scale: scale)
 
         let wasHidden = layer.isHidden || layer.opacity == 0
         layer.isHidden = false
@@ -182,7 +186,7 @@ final class HintBanner {
 
     /// The part of the frozen frame under the banner, blurred and saturated
     /// the way the system's materials treat what is behind them.
-    private static func frosted(_ image: CGImage, under frame: CGRect, viewHeight: CGFloat, scale: CGFloat) -> CGImage? {
+    private static func frosted(_ image: CGImage, under frame: CGRect, scale: CGFloat) -> CGImage? {
         let pixels = CGRect(
             x: frame.minX * scale, y: frame.minY * scale,   // Core Image is bottom-left too
             width: frame.width * scale, height: frame.height * scale
