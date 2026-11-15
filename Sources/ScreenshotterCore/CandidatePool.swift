@@ -26,7 +26,8 @@ public enum StepDirection: Sendable {
 /// source, deduplicated and sorted by area. Scrolling walks the list in steps
 /// that each make a visible difference in size.
 public struct CandidatePool: Equatable, Sendable {
-    /// Ascending by area. Every rectangle contains the cursor.
+    /// Ascending by area. Every rectangle contains the cursor, except one
+    /// passed as `keeping`.
     public let candidates: [Candidate]
     public let rules: PoolRules
 
@@ -35,11 +36,19 @@ public struct CandidatePool: Equatable, Sendable {
     ///   - cursor: global point. Rectangles not containing it are dropped.
     ///   - bounds: every rectangle is clipped to this (the display under the
     ///     cursor) before any other rule applies.
-    public init(_ raw: [Candidate], cursor: CGPoint, bounds: CGRect? = nil, rules: PoolRules = PoolRules()) {
+    ///   - keeping: a selection to keep on the dial although the cursor has
+    ///     left it, so it can stay selected and be stepped from.
+    public init(_ raw: [Candidate], cursor: CGPoint, bounds: CGRect? = nil, keeping: Candidate? = nil, rules: PoolRules = PoolRules()) {
         self.rules = rules
 
         var usable: [Candidate] = []
-        usable.reserveCapacity(raw.count)
+        usable.reserveCapacity(raw.count + 1)
+        if let keeping, !keeping.rect.contains(cursor) {
+            var kept = keeping
+            kept.rect = kept.rect.standardized
+            if let bounds { kept.rect = kept.rect.intersection(bounds) }
+            if !kept.rect.isNull, !kept.rect.isEmpty { usable.append(kept) }
+        }
         for var candidate in raw {
             var rect = candidate.rect.standardized
             guard rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite else { continue }
@@ -143,6 +152,36 @@ public struct CandidatePool: Equatable, Sendable {
             }
         }
         return best?.index
+    }
+
+    /// The candidate closest in size to `size`: the one at the same "level" as
+    /// a selection made somewhere else. Siblings (list rows, cards, toolbar
+    /// buttons) are close in size, so hovering from one to the next lands on
+    /// the next and not on something inside it.
+    ///
+    /// - Parameter current: the rectangle selected now. It is preferred over a
+    ///   slightly closer match, so the selection does not flip between two
+    ///   near-equal candidates while the cursor moves inside both.
+    public func index(nearestInSize size: CGSize, preferring current: CGRect? = nil, stickiness: CGFloat = 0.25) -> Int? {
+        guard size.width > 0, size.height > 0 else { return initialIndex }
+        let kept = current.flatMap { index(matching: $0) }
+        var best: (index: Int, distance: CGFloat)?
+        for (i, candidate) in candidates.enumerated() {
+            var distance = Self.sizeDistance(candidate.rect.size, size)
+            if i == kept { distance -= stickiness }
+            if distance < (best?.distance ?? .infinity) {   // ties go to the smaller
+                best = (i, distance)
+            }
+        }
+        return best?.index
+    }
+
+    /// 0 for equal sizes. Width and height count separately, so a wide row is
+    /// not "the same size" as a square of equal area. Doubling one side adds
+    /// about 0.7.
+    public static func sizeDistance(_ a: CGSize, _ b: CGSize) -> CGFloat {
+        guard a.width > 0, a.height > 0, b.width > 0, b.height > 0 else { return .infinity }
+        return abs(log(a.width / b.width)) + abs(log(a.height / b.height))
     }
 
     /// Intersection over union: 1 for identical rectangles, 0 for disjoint ones.

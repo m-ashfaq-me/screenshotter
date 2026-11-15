@@ -49,10 +49,27 @@ final class CaptureController: OverlayDelegate {
     private var accessibilityApplied = 0
     private var pool = CandidatePool([], cursor: .zero)
     private var selectedIndex: Int?
-    /// True once the user has scrolled. The selection then stays put while the
-    /// cursor moves inside it, instead of snapping back to the smallest element.
-    private var userStepped = false
+    /// The size of selection the user is working at. Hovering picks, at each
+    /// new place, the candidate closest to this size, so the box moves between
+    /// siblings and only scrolling changes how deep it goes. Nil until an
+    /// element has been shown; the pool's own starting rule applies until then.
+    private var level: CGSize?
     private var stepper = ScrollStepper()
+
+    // Keeping the hover calm. Without these the box moves on every element
+    // boundary the cursor crosses, and often twice per move.
+    /// How long the pool waits for the accessibility answer to a move before
+    /// it is rebuilt with what is already known.
+    private static let accessibilityWait: TimeInterval = 0.05
+    /// How long the cursor must stay on a new target before the box moves.
+    private static let hoverDwell: TimeInterval = 0.07
+    /// Pending while a move waits for its accessibility answer.
+    private var accessibilityDeadline: DispatchWorkItem?
+    /// Pending while a new hover target waits out the dwell.
+    private var dwell: DispatchWorkItem?
+    private var dwellRect: CGRect?
+    /// The rectangle the overlay is showing, which can trail the pool.
+    private var shownRect: CGRect?
 
     // Text mode (T): select text on the frozen screen instead of an element.
     private var textMode = false
@@ -109,12 +126,14 @@ final class CaptureController: OverlayDelegate {
         }
         state = .selecting
         stepper = ScrollStepper()
-        userStepped = false
+        level = nil
         textMode = false
         selectedIndex = nil
         currentWindow = nil
         accessibilityCandidates = []
         visualCandidates = []
+        cancelPendingUpdates()
+        shownRect = nil
 
         for frame in grabbed {
             frames[frame.displayID] = frame
@@ -152,7 +171,8 @@ final class CaptureController: OverlayDelegate {
                     self.visualSources[frame.displayID] = source
                     if self.currentDisplay == frame.displayID {
                         self.visualCandidates = source?.candidates(at: self.cursor) ?? []
-                        self.rebuildPool()
+                        // A move still waiting for accessibility rebuilds anyway.
+                        if self.accessibilityDeadline == nil { self.rebuildPool() }
                     }
                 }
             }
@@ -181,12 +201,43 @@ final class CaptureController: OverlayDelegate {
         }
         currentWindow = window
         visualCandidates = visualSources[display]?.candidates(at: point) ?? []
-        requestAccessibility()
-        rebuildPool()
+        if requestAccessibility() {
+            // One update per move: wait for the answer rather than showing a
+            // guess now and correcting it a moment later.
+            awaitAccessibility()
+        } else {
+            rebuildPool()
+        }
     }
 
-    private func requestAccessibility() {
-        guard accessibilityAllowed, let window = currentWindow else { return }
+    /// Rebuilds the pool if the accessibility answer is late or never comes
+    /// (a request overtaken by a newer one gets no callback). A deadline
+    /// already running is left alone, so a moving cursor cannot postpone it.
+    private func awaitAccessibility() {
+        guard accessibilityDeadline == nil else { return }
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.state == .selecting else { return }
+                self.accessibilityDeadline = nil
+                self.rebuildPool()
+            }
+        }
+        accessibilityDeadline = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.accessibilityWait, execute: item)
+    }
+
+    private func cancelPendingUpdates() {
+        accessibilityDeadline?.cancel()
+        accessibilityDeadline = nil
+        dwell?.cancel()
+        dwell = nil
+        dwellRect = nil
+    }
+
+    /// False when there is nothing to ask, so nothing to wait for.
+    @discardableResult
+    private func requestAccessibility() -> Bool {
+        guard accessibilityAllowed, let window = currentWindow else { return false }
         accessibilityRequested += 1
         let request = accessibilityRequested
         let session = session
@@ -198,9 +249,16 @@ final class CaptureController: OverlayDelegate {
                 else { return }   // late or out of order: drop it
                 self.accessibilityApplied = request
                 self.accessibilityCandidates = result
-                self.rebuildPool()
+                // An answer to an older move is kept, but the pool waits for
+                // the latest one (or the deadline).
+                if request == self.accessibilityRequested {
+                    self.accessibilityDeadline?.cancel()
+                    self.accessibilityDeadline = nil
+                }
+                if self.accessibilityDeadline == nil { self.rebuildPool() }
             }
         }
+        return true
     }
 
     private func rebuildPool() {
@@ -220,19 +278,76 @@ final class CaptureController: OverlayDelegate {
         }
         raw.append(contentsOf: visualCandidates)
 
-        let previous = selectedIndex.flatMap { pool.candidates.indices.contains($0) ? pool.candidates[$0].rect : nil }
+        let previous = selectedIndex.flatMap { pool.candidates.indices.contains($0) ? pool.candidates[$0] : nil }
         pool = CandidatePool(raw, cursor: cursor, bounds: displayRect)
-        if userStepped, let previous, let kept = pool.index(matching: previous) {
-            selectedIndex = kept
-        } else {
-            userStepped = false
+        guard let level else {
             selectedIndex = pool.initialIndex
+            renderWhenSettled()
+            return
         }
-        render()
+        selectedIndex = pool.index(nearestInSize: level, preferring: previous?.rect)
+
+        // Hovering never zooms out. In the gap between two siblings, or on
+        // empty space beside them, the only things under the cursor are their
+        // containers. The selection then stays where it was, cursor outside it
+        // or not, until the cursor reaches something else at this level.
+        // Scrolling is the way to a container.
+        if let previous, let index = selectedIndex, Self.encloses(pool.candidates[index].rect, previous.rect) {
+            pool = CandidatePool(raw, cursor: cursor, bounds: displayRect, keeping: previous)
+            selectedIndex = pool.index(matching: previous.rect) ?? selectedIndex
+        }
+        renderWhenSettled()
     }
 
+    /// True when `outer` is a larger rectangle around `inner`.
+    private static func encloses(_ outer: CGRect, _ inner: CGRect) -> Bool {
+        outer.insetBy(dx: -1, dy: -1).contains(inner) && !isSame(outer, inner)
+    }
+
+    /// Moves the box to the pool's selection once the cursor has stayed on it
+    /// for `hoverDwell`, so sweeping across a toolbar does not drag the box
+    /// through every button on the way. The first box and an unchanged box are
+    /// shown at once, and so is a scroll step, which does not come through here.
+    private func renderWhenSettled() {
+        let target = selectedIndex.flatMap { pool.candidates.indices.contains($0) ? pool.candidates[$0].rect : nil }
+        guard let target, let shown = shownRect, !Self.isSame(target, shown) else {
+            render()
+            return
+        }
+        if dwell != nil, let dwellRect, Self.isSame(dwellRect, target) { return }   // already counting
+        dwell?.cancel()
+        dwellRect = target
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.state == .selecting else { return }
+                self.render()
+            }
+        }
+        dwell = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.hoverDwell, execute: item)
+    }
+
+    private static func isSame(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) < 0.25 && abs(a.minY - b.minY) < 0.25
+            && abs(a.width - b.width) < 0.25 && abs(a.height - b.height) < 0.25
+    }
+
+    /// Shows the pool's selection now, ending any dwell.
     private func render() {
         guard !textMode else { return }
+        dwell?.cancel()
+        dwell = nil
+        dwellRect = nil
+        let shown = selectedIndex.flatMap { pool.candidates.indices.contains($0) ? pool.candidates[$0] : nil }
+        shownRect = shown?.rect
+        // The first element shown sets the level for the rest of the capture,
+        // until the user scrolls. Data that arrives later for the same spot
+        // (the edge map, a slow accessibility answer) then cannot swap the box
+        // for the element's parent. A window or display shown only because
+        // nothing smaller was known yet does not count.
+        if level == nil, let shown, shown.sources.isDisjoint(with: [.window, .display]) {
+            level = shown.rect.size
+        }
         for (id, overlay) in overlays {
             guard id == currentDisplay, let frame = frames[id], let index = selectedIndex, pool.candidates.indices.contains(index) else {
                 overlay.overlayView.setSelection(nil, label: nil)
@@ -260,7 +375,7 @@ final class CaptureController: OverlayDelegate {
         for _ in 0..<count { index = pool.step(from: index, direction) }
         guard index != selectedIndex else { return }
         selectedIndex = index
-        userStepped = true
+        level = pool.candidates[index].rect.size
         // A light trackpad tick per step, like a detent on a dial. Does
         // nothing on hardware without haptics.
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
@@ -299,6 +414,8 @@ final class CaptureController: OverlayDelegate {
         state = .idle
         for overlay in overlays.values { overlay.orderOut(nil) }
         overlays.removeAll()
+        cancelPendingUpdates()
+        shownRect = nil
         frames.removeAll()
         visualSources.removeAll()
         textMode = false
@@ -357,6 +474,7 @@ final class CaptureController: OverlayDelegate {
             overlay.overlayView.setMode(textMode ? .text : .elements, showingHint: id == hintDisplay)
         }
         if textMode {
+            cancelPendingUpdates()
             readText(first: hintDisplay)
         } else {
             // Back to elements, for wherever the cursor is now.

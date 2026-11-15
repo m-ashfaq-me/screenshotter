@@ -11,6 +11,67 @@ final class CandidatePoolTests: XCTestCase {
         Candidate(rect: CGRect(x: 400 - side / 2, y: 300 - side / 2, width: side, height: side), sources: sources, label: label)
     }
 
+    // MARK: Keeping the level
+
+    func testNearestInSizePicksTheSiblingNotItsContents() {
+        // Hovering from one 300x60 row to the next: the row, not its label.
+        let pool = CandidatePool([
+            Candidate(rect: CGRect(x: 380, y: 290, width: 80, height: 20), sources: .accessibility),
+            Candidate(rect: CGRect(x: 300, y: 270, width: 300, height: 60), sources: .accessibility),
+            Candidate(rect: CGRect(x: 100, y: 100, width: 900, height: 600), sources: .window),
+            Candidate(rect: display, sources: .display),
+        ], cursor: cursor)
+        let index = pool.index(nearestInSize: CGSize(width: 300, height: 60))
+        XCTAssertEqual(index.map { pool.candidates[$0].rect.size }, CGSize(width: 300, height: 60))
+    }
+
+    func testNearestInSizeComparesShapeNotJustArea() {
+        // Same area as the level, different shape: the wide one is the match.
+        let pool = CandidatePool([
+            Candidate(rect: CGRect(x: 350, y: 250, width: 100, height: 100), sources: .accessibility),
+            Candidate(rect: CGRect(x: 200, y: 290, width: 400, height: 25), sources: .accessibility),
+        ], cursor: cursor)
+        let index = pool.index(nearestInSize: CGSize(width: 380, height: 26))
+        XCTAssertEqual(index.map { pool.candidates[$0].rect.width }, 400)
+    }
+
+    func testNearestInSizeFallsBackToTheClosestThereIs() {
+        let pool = CandidatePool([Candidate(rect: display, sources: .display)], cursor: cursor)
+        XCTAssertEqual(pool.index(nearestInSize: CGSize(width: 40, height: 40)), 0)
+    }
+
+    func testNearestInSizeStaysOnTheCurrentSelectionWhenTheMatchIsClose() {
+        let current = CGRect(x: 340, y: 270, width: 120, height: 60)
+        let pool = CandidatePool([
+            Candidate(rect: CGRect(x: 350, y: 272, width: 100, height: 56), sources: .accessibility),
+            Candidate(rect: current, sources: .accessibility),
+        ], cursor: cursor, rules: {
+            var rules = PoolRules()
+            rules.mergeIoU = 0.999
+            return rules
+        }())
+        let level = CGSize(width: 104, height: 57)
+        XCTAssertEqual(pool.index(nearestInSize: level).map { pool.candidates[$0].rect.width }, 100)
+        XCTAssertEqual(pool.index(nearestInSize: level, preferring: current).map { pool.candidates[$0].rect.width }, 120)
+        // A much better match still wins.
+        let small = CGSize(width: 100, height: 56)
+        XCTAssertEqual(pool.index(nearestInSize: small, preferring: current, stickiness: 0.1).map { pool.candidates[$0].rect.width }, 100)
+    }
+
+    func testKeepsASelectionTheCursorHasLeft() {
+        // The cursor sits in the gap beside a row: the row stays on the dial,
+        // between the things that are under the cursor.
+        let row = Candidate(rect: CGRect(x: 100, y: 100, width: 200, height: 40), sources: .accessibility, label: "row")
+        let list = Candidate(rect: CGRect(x: 80, y: 80, width: 600, height: 400), sources: .accessibility)
+        let pool = CandidatePool([list, Candidate(rect: display, sources: .display)], cursor: cursor, keeping: row)
+        XCTAssertEqual(pool.candidates.map(\.rect), [row.rect, list.rect, display])
+        XCTAssertEqual(pool.index(matching: row.rect), 0)
+        XCTAssertEqual(pool.step(from: 0, .larger), 1)
+
+        // Without `keeping` it is dropped like any rectangle not under the cursor.
+        XCTAssertEqual(CandidatePool([row, list], cursor: cursor).candidates.map(\.rect), [list.rect])
+    }
+
     // MARK: Filtering
 
     func testDiscardsSmallRectangles() {
