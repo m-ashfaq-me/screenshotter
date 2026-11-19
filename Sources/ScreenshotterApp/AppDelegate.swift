@@ -23,14 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buildMainMenu()
         buildStatusItem()
 
-        capture.willBegin = { [weak self] in
-            self?.preview.dismiss(animated: false)
-            Toast.hide()
-        }
-        capture.onTextCopied = { text, screen in
-            CaptureWriter.copyTextToClipboard(text)
-            Toast.show("Text copied", on: screen)
-        }
+        capture.willBegin = { [weak self] in self?.preview.dismiss(animated: false) }
         capture.onNeedsPermissions = { [weak self] in self?.onboarding.show() }
         capture.onCapture = { [weak self] region in self?.finish(region) }
 
@@ -52,7 +45,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         CaptureWriter.removeOldTemporaryFiles()
         grabber.prefetch()
-        TextRecognizer.prewarm()
 
         // Grants are tied to the code signature and macOS can withdraw them,
         // so this is checked on every launch.
@@ -63,13 +55,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-
-    /// Opening the app again while it runs (Finder, Spotlight, `open`). A menu
-    /// bar app has no Dock icon, so without this nothing visible would happen.
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if Permissions.allGranted { showSettings() } else { onboarding.show() }
-        return false
-    }
 
     // MARK: Hotkey
 

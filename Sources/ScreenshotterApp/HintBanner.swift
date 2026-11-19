@@ -4,7 +4,8 @@ import QuartzCore
 
 /// The hint at the bottom of the overlay, styled like the system's own HUDs:
 /// a frosted dark capsule with a hairline edge, and each action shown as a
-/// keycap or symbol followed by a short label.
+/// keycap or symbol followed by a short label. It stays up for the whole
+/// capture and ends in a close button, which cancels the capture.
 ///
 /// It is built from plain layers, not `NSVisualEffectView`, because the
 /// overlay is a single layer tree showing a still image: the frosted look
@@ -28,7 +29,23 @@ final class HintBanner {
     private let tint = CALayer()
     private let content = CALayer()
     private let scale: CGFloat
-    private var generation = 0
+    private var closeButton: CALayer?
+    private var closeLocal: CGRect = .null
+
+    /// The close button's click area in the overlay view's coordinates
+    /// (origin bottom-left), or nil while the banner is hidden.
+    var closeFrame: CGRect? {
+        guard !layer.isHidden, !closeLocal.isNull else { return nil }
+        return closeLocal.offsetBy(dx: layer.frame.minX, dy: layer.frame.minY)
+    }
+
+    /// Lights the close button up while the pointer is on it.
+    func setCloseHighlighted(_ highlighted: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        closeButton?.backgroundColor = NSColor.white.withAlphaComponent(highlighted ? 0.34 : 0.17).cgColor
+        CATransaction.commit()
+    }
 
     private static let height: CGFloat = 36
     private static let labelFont = NSFont.systemFont(ofSize: 13, weight: .medium)
@@ -60,8 +77,7 @@ final class HintBanner {
     /// Shows `items` centred near the bottom of `area`: the part of the
     /// overlay view (origin bottom-left) not covered by the Dock or the menu
     /// bar in the frozen frame. `image` is that frozen frame.
-    /// The banner fades after a moment unless `stays` is true.
-    func show(_ items: [Item], in area: CGRect, over image: CGImage, stays: Bool = false) {
+    func show(_ items: [Item], in area: CGRect, over image: CGImage) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
@@ -79,7 +95,26 @@ final class HintBanner {
             content.addSublayer(label)
             x += label.bounds.width
         }
-        let width = ceil(x + 16)
+        // A hairline, then the close button.
+        x += 12
+        let rule = CALayer()
+        rule.backgroundColor = NSColor.white.withAlphaComponent(0.2).cgColor
+        rule.frame = CGRect(x: x, y: 9, width: 1, height: Self.height - 18)
+        content.addSublayer(rule)
+        x += 1 + 8
+        let button = CALayer()
+        button.frame = CGRect(x: x, y: (Self.height - 22) / 2, width: 22, height: 22)
+        button.cornerRadius = 11
+        button.backgroundColor = NSColor.white.withAlphaComponent(0.17).cgColor
+        let cross = makeSymbol("xmark", pointSize: 10, weight: .bold)
+        cross.frame.origin = CGPoint(x: ((22 - cross.bounds.width) / 2).rounded(), y: ((22 - cross.bounds.height) / 2).rounded())
+        button.addSublayer(cross)
+        content.addSublayer(button)
+        closeButton = button
+        // Generous: the whole end of the capsule, not just the circle.
+        closeLocal = CGRect(x: x - 5, y: 0, width: 22 + 5 + 7, height: Self.height)
+        x += 22
+        let width = ceil(x + 7)
 
         // Clear of the Dock when there is one below; otherwise the same
         // distance from the screen edge as the system's own HUDs.
@@ -118,17 +153,6 @@ final class HintBanner {
                 layer.add(rise, forKey: "rise")
             }
         }
-
-        generation += 1
-        let shown = generation
-        guard !stays else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            guard let self, self.generation == shown else { return }
-            CATransaction.begin()
-            CATransaction.setAnimationDuration(0.35)
-            self.layer.opacity = 0
-            CATransaction.commit()
-        }
     }
 
     // MARK: Pieces
@@ -165,23 +189,27 @@ final class HintBanner {
             cap.addSublayer(legend)
             return cap
         case let .symbol(name):
-            let holder = CALayer()
-            holder.anchorPoint = .zero
-            let configuration = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-            guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) else {
-                return holder
-            }
-            var rect = CGRect(origin: .zero, size: symbol.size)
-            holder.bounds = rect
-            // Template image used as a mask, so the symbol takes our colour.
-            let mask = CALayer()
-            mask.frame = rect
-            mask.contentsScale = scale
-            mask.contents = symbol.cgImage(forProposedRect: &rect, context: nil, hints: [.ctm: AffineTransform(scale: scale)])
-            holder.backgroundColor = NSColor.white.withAlphaComponent(0.92).cgColor
-            holder.mask = mask
+            return makeSymbol(name, pointSize: 14, weight: .medium)
+        }
+    }
+
+    private func makeSymbol(_ name: String, pointSize: CGFloat, weight: NSFont.Weight) -> CALayer {
+        let holder = CALayer()
+        holder.anchorPoint = .zero
+        let configuration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) else {
             return holder
         }
+        var rect = CGRect(origin: .zero, size: symbol.size)
+        holder.bounds = rect
+        // Template image used as a mask, so the symbol takes our colour.
+        let mask = CALayer()
+        mask.frame = rect
+        mask.contentsScale = scale
+        mask.contents = symbol.cgImage(forProposedRect: &rect, context: nil, hints: [.ctm: AffineTransform(scale: scale)])
+        holder.backgroundColor = NSColor.white.withAlphaComponent(0.92).cgColor
+        holder.mask = mask
+        return holder
     }
 
     /// The part of the frozen frame under the banner, blurred and saturated

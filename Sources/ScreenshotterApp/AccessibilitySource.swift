@@ -34,6 +34,13 @@ final class AccessibilitySource {
     static let messagingTimeout: Float = 0.1
     static let chainDeadline: CFTimeInterval = 0.25
     static let maxDepth = 48
+    /// Elements per chain checked for being an item of a list.
+    static let maxListChecks = 8
+    /// Siblings read on each side of an element to see whether it repeats.
+    static let siblingReach = 2
+    /// Parents with more children than this are only searched when the
+    /// element knows its own index (table and outline rows do).
+    static let maxChildrenScanned = 400
 
     init() {
         // Setting the timeout on the system-wide element applies it to every
@@ -51,6 +58,12 @@ final class AccessibilitySource {
         if start { running = true }
         lock.unlock()
         if start { queue.async { self.drain() } }
+    }
+
+    /// Runs `work` on the queue that `request` uses, where `chain` may be
+    /// called freely. For a batch of queries that must not race the hover.
+    func perform(_ work: @escaping () -> Void) {
+        queue.async(execute: work)
     }
 
     private func drain() {
@@ -81,17 +94,93 @@ final class AccessibilitySource {
 
         var result: [Candidate] = []
         let started = CFAbsoluteTimeGetCurrent()
+        var listChecks = 0
         for _ in 0..<Self.maxDepth {
             let info = Self.describe(element)
             if info.role == (kAXApplicationRole as String) { break }
             if let frame = info.frame, frame.width > 0, frame.height > 0 {
-                result.append(Candidate(rect: frame, sources: .accessibility, label: info.role))
+                var candidate = Candidate(rect: frame, sources: .accessibility, label: info.role, role: info.role)
+                // Only the innermost few are looked at: list items sit near
+                // the pointer, and each check costs a few round trips.
+                if listChecks < Self.maxListChecks, let parent = info.parent,
+                   !ListDetection.ignoredRoles.contains(info.role ?? ""),
+                   CFAbsoluteTimeGetCurrent() - started < Self.chainDeadline / 2 {
+                    listChecks += 1
+                    candidate.isListItem = Self.isListItem(element, frame: frame, in: parent)
+                }
+                result.append(candidate)
             }
             guard let parent = info.parent else { break }
             element = parent
             if CFAbsoluteTimeGetCurrent() - started > Self.chainDeadline { break }
         }
         return result
+    }
+
+    /// Whether `element` is one item of a list: its nearest siblings are
+    /// read one at a time, closest first, and reading stops as soon as the
+    /// answer is known. Usually two round trips.
+    private static func isListItem(_ element: AXUIElement, frame: CGRect, in parent: AXUIElement) -> Bool {
+        guard let (siblings, position) = siblings(of: element, in: parent) else { return false }
+        // Closest first: one before, one after, then two before, two after.
+        let order = [position - 1, position + 1, position - 2, position + 2].filter { siblings.indices.contains($0) }
+        var matches = 0, misses = 0
+        for i in order {
+            if let other = describe(siblings[i]).frame, ListDetection.isSameKind(other, as: frame) {
+                matches += 1
+                if matches >= ListDetection.minimumNeighbours { return true }
+            } else {
+                misses += 1
+                // Neither neighbour is alike: not a list.
+                if misses >= 2 { return false }
+            }
+        }
+        return false
+    }
+
+    /// Up to `siblingReach` siblings on each side of `element`, read from
+    /// its parent, and where `element` is among them. `nil` when it cannot
+    /// be found among the parent's children cheaply.
+    private static func siblings(of element: AXUIElement, in parent: AXUIElement) -> ([AXUIElement], Int)? {
+        let children = kAXChildrenAttribute as CFString
+        var count: CFIndex = 0
+        guard AXUIElementGetAttributeValueCount(parent, children, &count) == .success, count > 1 else { return nil }
+
+        var index: Int?
+        var indexValue: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXIndexAttribute as CFString, &indexValue) == .success,
+           let number = indexValue as? Int, number >= 0, number < count {
+            index = number
+        }
+        var window: [AXUIElement] = []
+        var windowStart = 0
+        var position = 0
+        if let index {
+            windowStart = max(0, index - siblingReach)
+            position = index - windowStart
+            let length = min(count, index + siblingReach + 1) - windowStart
+            var values: CFArray?
+            if AXUIElementCopyAttributeValues(parent, children, windowStart, length, &values) == .success {
+                window = (values as? [AXUIElement]) ?? []
+            }
+            // An AXIndex is a row number, which is not always the position
+            // among the parent's children (a table also has columns). Check.
+            if !window.indices.contains(index - windowStart) || !CFEqual(window[index - windowStart], element) {
+                window = []
+            }
+        }
+        if window.isEmpty {
+            guard count <= maxChildrenScanned else { return nil }
+            var values: CFArray?
+            guard AXUIElementCopyAttributeValues(parent, children, 0, count, &values) == .success,
+                  let all = values as? [AXUIElement],
+                  let found = all.firstIndex(where: { CFEqual($0, element) })
+            else { return nil }
+            windowStart = max(0, found - siblingReach)
+            position = found - windowStart
+            window = Array(all[windowStart..<min(all.count, found + siblingReach + 1)])
+        }
+        return (window, position)
     }
 
     /// Frame, role and parent in one round trip to the other app.

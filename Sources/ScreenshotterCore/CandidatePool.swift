@@ -2,8 +2,13 @@ import CoreGraphics
 
 /// Tunable rules for the pool. The defaults are the plan's starting values.
 public struct PoolRules: Equatable, Sendable {
-    /// Rectangles narrower or shorter than this (points) are discarded.
-    public var minSide: CGFloat = 12
+    /// Rectangles whose shorter side is below this (points) are discarded.
+    /// 16 keeps a single line of text.
+    public var minSide: CGFloat = 16
+    /// Rectangles whose longer side is below this (points) are discarded.
+    /// Together with `minSide` this drops glyphs, checkboxes and lone icons,
+    /// which nobody takes a screenshot of, and keeps labels, buttons and rows.
+    public var minLongSide: CGFloat = 32
     /// Two rectangles overlapping more than this (intersection over union) are
     /// treated as the same thing.
     public var mergeIoU: CGFloat = 0.85
@@ -26,7 +31,8 @@ public enum StepDirection: Sendable {
 /// source, deduplicated and sorted by area. Scrolling walks the list in steps
 /// that each make a visible difference in size.
 public struct CandidatePool: Equatable, Sendable {
-    /// Ascending by area. Every rectangle contains the cursor.
+    /// Ascending by area. Every rectangle contains the cursor, except one
+    /// passed as `keeping`.
     public let candidates: [Candidate]
     public let rules: PoolRules
 
@@ -35,17 +41,26 @@ public struct CandidatePool: Equatable, Sendable {
     ///   - cursor: global point. Rectangles not containing it are dropped.
     ///   - bounds: every rectangle is clipped to this (the display under the
     ///     cursor) before any other rule applies.
-    public init(_ raw: [Candidate], cursor: CGPoint, bounds: CGRect? = nil, rules: PoolRules = PoolRules()) {
+    ///   - keeping: a selection to keep on the dial whether or not the cursor
+    ///     is in it, so it can stay selected and be stepped from.
+    public init(_ raw: [Candidate], cursor: CGPoint, bounds: CGRect? = nil, keeping: Candidate? = nil, rules: PoolRules = PoolRules()) {
         self.rules = rules
 
         var usable: [Candidate] = []
-        usable.reserveCapacity(raw.count)
+        usable.reserveCapacity(raw.count + 1)
+        if let keeping {
+            var kept = keeping
+            kept.rect = kept.rect.standardized
+            if let bounds { kept.rect = kept.rect.intersection(bounds) }
+            if !kept.rect.isNull, !kept.rect.isEmpty { usable.append(kept) }
+        }
         for var candidate in raw {
             var rect = candidate.rect.standardized
             guard rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite else { continue }
             if let bounds { rect = rect.intersection(bounds) }
             guard !rect.isNull,
-                  rect.width >= rules.minSide, rect.height >= rules.minSide,
+                  min(rect.width, rect.height) >= rules.minSide,
+                  max(rect.width, rect.height) >= rules.minLongSide,
                   rect.contains(cursor)
             else { continue }
             candidate.rect = rect
@@ -70,43 +85,39 @@ public struct CandidatePool: Equatable, Sendable {
                 clusters.append(Cluster(candidate))
             }
         }
-        candidates = clusters.map(\.candidate).sorted(by: Self.ascending)
+        candidates = Self.droppingListChunks(clusters.map(\.candidate)).sorted(by: Self.ascending)
+    }
+
+    /// Removes boxes that only the visual source found and that group a few
+    /// items of a list without being the list: the gaps between groups of
+    /// inbox rows make such boxes, and they match nothing on the page. A box
+    /// counts as a chunk when it is as wide as a list item inside it, at
+    /// least one and a half items tall, and clearly smaller than an element
+    /// around it (the list itself).
+    static func droppingListChunks(_ candidates: [Candidate]) -> [Candidate] {
+        let items = candidates.filter(\.isListItem)
+        guard !items.isEmpty else { return candidates }
+        // Only elements count as the list around a box. The window would
+        // make every box that is the list look like a chunk of the window.
+        let structural = candidates.filter { $0.sources.contains(.accessibility) && $0.sources.isDisjoint(with: [.window, .display]) }
+        return candidates.filter { box in
+            guard box.sources == .visual else { return true }
+            let isChunk = items.contains { item in
+                box.rect.insetBy(dx: -2, dy: -2).contains(item.rect)
+                    && abs(box.rect.width - item.rect.width) <= item.rect.width * 0.03
+                    && box.rect.height >= item.rect.height * 1.5
+                    && structural.contains { $0.rect.insetBy(dx: -2, dy: -2).contains(box.rect) && $0.area > box.area * 1.3 }
+            }
+            return !isChunk
+        }
     }
 
     public var isEmpty: Bool { candidates.isEmpty }
 
-    /// Where the selection starts when the cursor lands somewhere new.
-    ///
-    /// The plan's rule is: the smallest candidate confirmed by two sources, else
-    /// the smallest accessibility candidate, else the window. Two refinements:
-    ///
-    /// - The window itself is almost always "confirmed by two sources", because
-    ///   the accessibility tree's window element has the same frame as the
-    ///   window list entry. Counting it would make the window the starting
-    ///   point nearly everywhere, so window and display rectangles are left out
-    ///   of the first two rules.
-    /// - When accessibility gives nothing below the window (canvas apps, apps
-    ///   with no tree, permission missing), the smallest visual box is a better
-    ///   start than the whole window.
-    public var initialIndex: Int? {
-        guard !candidates.isEmpty else { return nil }
-        let structural: CandidateSource = [.window, .display]
-        func isElement(_ c: Candidate) -> Bool { c.sources.isDisjoint(with: structural) }
-
-        if let i = candidates.firstIndex(where: { isElement($0) && $0.sources.confirmationCount >= 2 }) {
-            return i
-        }
-        if let i = candidates.firstIndex(where: { isElement($0) && $0.sources.contains(.accessibility) }) {
-            return i
-        }
-        if let i = candidates.firstIndex(where: { isElement($0) && $0.sources.contains(.visual) }) {
-            return i
-        }
-        if let i = candidates.firstIndex(where: { $0.sources.contains(.window) }) {
-            return i
-        }
-        return candidates.count - 1
-    }
+    /// Where the selection starts when the cursor lands somewhere new: the
+    /// candidate most likely to be what someone wants a picture of. See
+    /// `SelectionScoring` for the rules.
+    public var initialIndex: Int? { initialIndex(SelectionScoring()) }
 
     /// The next stop on the dial. Candidates whose area differs from the
     /// current one by less than `minStepChange` are skipped. The two ends of
@@ -131,6 +142,30 @@ public struct CandidatePool: Equatable, Sendable {
         }
     }
 
+    /// Every stop scrolling reaches from `index`, smallest first, and where
+    /// `index` is among them: the dial as the user experiences it, which is
+    /// shorter than `candidates` because steps skip near-equal sizes.
+    public func stops(through index: Int) -> (indices: [Int], position: Int) {
+        guard candidates.indices.contains(index) else { return ([], 0) }
+        var smaller: [Int] = []
+        var at = index
+        while true {
+            let next = step(from: at, .smaller)
+            if next == at { break }
+            smaller.append(next)
+            at = next
+        }
+        var all = Array(smaller.reversed()) + [index]
+        at = index
+        while true {
+            let next = step(from: at, .larger)
+            if next == at { break }
+            all.append(next)
+            at = next
+        }
+        return (all, smaller.count)
+    }
+
     /// The candidate that is "the same rectangle" as `rect`, if there is one.
     /// Used to keep the selection where it is when the pool is rebuilt.
     public func index(matching rect: CGRect, minIoU: CGFloat? = nil) -> Int? {
@@ -143,6 +178,36 @@ public struct CandidatePool: Equatable, Sendable {
             }
         }
         return best?.index
+    }
+
+    /// The candidate closest in size to `size`: the one at the same "level" as
+    /// a selection made somewhere else. Siblings (list rows, cards, toolbar
+    /// buttons) are close in size, so hovering from one to the next lands on
+    /// the next and not on something inside it.
+    ///
+    /// - Parameter current: the rectangle selected now. It is preferred over a
+    ///   slightly closer match, so the selection does not flip between two
+    ///   near-equal candidates while the cursor moves inside both.
+    public func index(nearestInSize size: CGSize, preferring current: CGRect? = nil, stickiness: CGFloat = 0.25) -> Int? {
+        guard size.width > 0, size.height > 0 else { return initialIndex }
+        let kept = current.flatMap { index(matching: $0) }
+        var best: (index: Int, distance: CGFloat)?
+        for (i, candidate) in candidates.enumerated() {
+            var distance = Self.sizeDistance(candidate.rect.size, size)
+            if i == kept { distance -= stickiness }
+            if distance < (best?.distance ?? .infinity) {   // ties go to the smaller
+                best = (i, distance)
+            }
+        }
+        return best?.index
+    }
+
+    /// 0 for equal sizes. Width and height count separately, so a wide row is
+    /// not "the same size" as a square of equal area. Doubling one side adds
+    /// about 0.7.
+    public static func sizeDistance(_ a: CGSize, _ b: CGSize) -> CGFloat {
+        guard a.width > 0, a.height > 0, b.width > 0, b.height > 0 else { return .infinity }
+        return abs(log(a.width / b.width)) + abs(log(a.height / b.height))
     }
 
     /// Intersection over union: 1 for identical rectangles, 0 for disjoint ones.
@@ -180,10 +245,13 @@ public struct CandidatePool: Equatable, Sendable {
             if otherStrength >= strength {
                 candidate.rect = other.rect
                 candidate.label = other.label ?? candidate.label
+                candidate.role = other.role ?? candidate.role
                 strength = otherStrength
-            } else if candidate.label == nil {
-                candidate.label = other.label
+            } else {
+                candidate.label = candidate.label ?? other.label
+                candidate.role = candidate.role ?? other.role
             }
+            candidate.isListItem = candidate.isListItem || other.isListItem
             candidate.sources.formUnion(other.sources)
         }
     }
