@@ -10,11 +10,32 @@ protocol OverlayDelegate: AnyObject {
     func overlayConfirmed()
     func overlayCancelled()
     func overlayStepped(_ direction: StepDirection)
+    /// An arrow key: move to the neighbouring box in that direction.
+    func overlayMoved(_ direction: MoveDirection)
+    /// Shift and an arrow key: add the next list item that way to the
+    /// selection, or give one back.
+    func overlayExtended(_ direction: MoveDirection)
+    /// A trackpad pinch, which resizes like scrolling does. `magnification`
+    /// is the change since the last call, positive when the fingers spread.
+    func overlayPinched(magnification: CGFloat, gestureBegan: Bool)
     func overlayToggledDebug()
-    /// T was pressed: switch between picking elements and selecting text.
+    /// T was pressed, or the chip's button clicked: switch between picking
+    /// elements and selecting text.
     func overlayToggledTextMode()
-    /// The user selected text on this display and let go.
-    func overlay(_ displayID: CGDirectDisplayID, copiedText text: String)
+    /// The chip's `−` or `+` was clicked: what the keys do, without moving
+    /// the pointer off the chip.
+    func overlayChipZoomed(_ direction: StepDirection)
+    /// One of the chip's arrows was clicked: what the arrow key does,
+    /// without moving the pointer off the chip.
+    func overlayChipMoved(_ direction: MoveDirection)
+    /// The pointer went onto the chip or onto the box's edge, to use it.
+    /// The selection must stay as it is.
+    func overlayPointerHoldsBox()
+    /// The user dragged the box's edges. `rect` is display-local.
+    func overlay(_ displayID: CGDirectDisplayID, resizedBoxTo rect: CGRect)
+    /// The user copied text on this display. `closing` is true when the
+    /// capture should end with it (Return), false when it stays open.
+    func overlay(_ displayID: CGDirectDisplayID, copiedText text: String, closing: Bool)
 }
 
 /// A borderless window covering one display, showing that display's frozen
@@ -69,19 +90,32 @@ final class OverlayView: NSView {
     private let dimLayer = CAShapeLayer()
     private let debugLayer = CALayer()
     /// Text mode: a second copy of the frame above the dimming, masked to the
-    /// lines of text, so text stays at full brightness while the rest recedes.
+    /// lines of text in the focused box, so that text stays at full brightness
+    /// while the rest recedes.
     private let textLiftLayer = CALayer()
     private let textMaskLayer = CAShapeLayer()
     private let textSelectionLayer = CAShapeLayer()
+    /// The outline, drawn like the macOS screenshot tool's selection: a
+    /// hairline of white dashes over a dark line, so it shows on light and
+    /// dark content alike, with square corners.
+    private let borderShadeLayer = CAShapeLayer()
     private let borderLayer = CAShapeLayer()
+    /// Round white grips on the corners and the middle of each edge. The
+    /// edges can always be dragged to make the box any size.
+    private let handlesLayer = CAShapeLayer()
+    /// Everything that moves with the outline, in drawing order.
+    private var outlineLayers: [CAShapeLayer] { [borderShadeLayer, borderLayer, handlesLayer] }
     private let labelLayer = CATextLayer()
     private let hintBanner: HintBanner
+    private let actionBar: TextActionBar
+    private let chip: SelectionChip
+    private var chipState: SelectionChip.State?
     private let image: CGImage
     private let scale: CGFloat
 
     enum Mode { case elements, text }
     private(set) var mode: Mode = .elements
-    /// Lines of text on this display, display-local points. `nil` until read.
+    /// Lines of text in the focused box, display-local points. `nil` until read.
     private var textLines: [TextLine]?
     private var textAnchor: CGPoint?
     private var textRanges: TextSelection.Ranges = [:]
@@ -90,21 +124,28 @@ final class OverlayView: NSView {
     private enum Hint {
         static let cancel = HintBanner.Item(glyph: .key("esc"), label: "Cancel")
         static let elements: [HintBanner.Item] = [
-            .init(glyph: .symbol("arrow.up.and.down"), label: "Scroll to resize"),
-            .init(glyph: .symbol("cursorarrow.click"), label: "Click to capture"),
+            .init(glyph: .symbol("arrow.up.and.down"), label: "Resize"),
+            .init(glyph: .symbol("arrow.up.left.and.arrow.down.right"), label: "Drag edges"),
+            .init(glyph: .symbol("arrowkeys"), label: "Move"),
+            .init(glyph: .key("\u{21E7}\u{2193}"), label: "More rows"),
+            .init(glyph: .symbol("cursorarrow.click"), label: "Capture"),
             .init(glyph: .key("T"), label: "Text"),
             cancel,
         ]
         static let reading: [HintBanner.Item] = [.init(glyph: .symbol("text.viewfinder"), label: "Reading text…")]
+        static let close = HintBanner.Item(glyph: .key("esc"), label: "Close")
         static let text: [HintBanner.Item] = [
-            .init(glyph: .symbol("character.cursor.ibeam"), label: "Drag across text to copy"),
+            .init(glyph: .symbol("character.cursor.ibeam"), label: "Drag to select"),
+            .init(glyph: .key("\u{23CE}"), label: "Copy and close"),
+            .init(glyph: .key("\u{2318}C"), label: "Copy"),
             .init(glyph: .key("T"), label: "Elements"),
-            cancel,
+            close,
         ]
         static let noText: [HintBanner.Item] = [
-            .init(glyph: .symbol("text.viewfinder"), label: "No text on this screen"),
+            .init(glyph: .symbol("text.viewfinder"), label: "No text in this box"),
+            .init(glyph: .symbol("arrow.up.and.down"), label: "Scroll to resize"),
             .init(glyph: .key("T"), label: "Elements"),
-            cancel,
+            close,
         ]
     }
 
@@ -117,7 +158,6 @@ final class OverlayView: NSView {
     /// One spring drives every move of the highlight: quick, with a barely
     /// visible settle, so stepping feels physical without bouncing.
     private enum Motion {
-        static let cornerRadius: CGFloat = 6
         static let animationKey = "selection"
 
         static func spring(_ keyPath: String) -> CASpringAnimation {
@@ -141,6 +181,8 @@ final class OverlayView: NSView {
         self.displayID = displayID
         self.image = image
         hintBanner = HintBanner(scale: scale)
+        actionBar = TextActionBar(scale: scale)
+        chip = SelectionChip(scale: scale)
         super.init(frame: frame)
 
         // Layer-hosting view: we own the layer tree.
@@ -173,16 +215,35 @@ final class OverlayView: NSView {
 
         root.addSublayer(debugLayer)
 
+        borderShadeLayer.fillColor = nil
+        borderShadeLayer.strokeColor = NSColor.black.withAlphaComponent(0.5).cgColor
+        borderShadeLayer.lineWidth = 1
+        root.addSublayer(borderShadeLayer)
+
         borderLayer.fillColor = nil
-        borderLayer.strokeColor = NSColor.controlAccentColor.cgColor
-        borderLayer.lineWidth = 2
-        borderLayer.lineJoin = .round
+        borderLayer.strokeColor = NSColor.white.cgColor
+        borderLayer.lineWidth = 1
+        borderLayer.lineDashPattern = [4, 3]
         root.addSublayer(borderLayer)
+
+        handlesLayer.fillColor = NSColor.white.cgColor
+        handlesLayer.strokeColor = NSColor.black.withAlphaComponent(0.28).cgColor
+        handlesLayer.lineWidth = 0.5
+        handlesLayer.shadowColor = NSColor.black.cgColor
+        handlesLayer.shadowOpacity = 0.35
+        handlesLayer.shadowRadius = 1.5
+        handlesLayer.shadowOffset = CGSize(width: 0, height: -0.5)
+        root.addSublayer(handlesLayer)
+        for layer in outlineLayers { layer.isHidden = true }
 
         configure(labelLayer, font: Self.labelFont)
         root.addSublayer(labelLayer)
 
         root.addSublayer(hintBanner.layer)
+        root.addSublayer(chip.layer)
+        root.addSublayer(actionBar.layer)
+
+        allowedTouchTypes = [.indirect]   // trackpad touches, for the pinch
 
         let options: NSTrackingArea.Options = [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect]
         addTrackingArea(NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil))
@@ -218,6 +279,31 @@ final class OverlayView: NSView {
         }
     }
 
+    /// Shows the chip against the selection. `nil` hides it.
+    func setChip(_ state: SelectionChip.State?) {
+        chipState = state
+        layoutChip()
+    }
+
+    private func layoutChip() {
+        guard let state = chipState, let selection else {
+            chip.hide()
+            chipHovered = false
+            return
+        }
+        chip.show(
+            state,
+            modeTitle: mode == .text ? "Elements" : "Text",
+            // Kept off the Dock and menu bar in the frozen frame, as the hint
+            // is: over the Dock's icons the chip is lost among them.
+            around: Geometry.viewRect(fromLocal: selection, viewHeight: bounds.height), in: hintArea,
+            avoiding: hintBanner.layer.isHidden ? [] : [hintBanner.layer.frame],
+            // While the pointer is on it, so its buttons can be clicked
+            // again and again as the box moves.
+            keepingPosition: chipHovered
+        )
+    }
+
     private static func isSame(_ a: CGRect?, _ b: CGRect?) -> Bool {
         switch (a, b) {
         case (nil, nil): return true
@@ -236,15 +322,14 @@ final class OverlayView: NSView {
     }
 
     /// Shows the hint for the current mode near the bottom of this display. It
-    /// fades after a moment unless it reports something still in progress.
+    /// stays until the capture ends.
     func showHint() {
         let bounds = hintArea
         switch (mode, textLines) {
         case (.elements, _):
             hintBanner.show(Hint.elements, in: bounds, over: image)
         case (.text, nil):
-            // Stays up until the text is in.
-            hintBanner.show(Hint.reading, in: bounds, over: image, stays: true)
+            hintBanner.show(Hint.reading, in: bounds, over: image)
         case let (.text, lines?):
             hintBanner.show(lines.isEmpty ? Hint.noText : Hint.text, in: bounds, over: image)
         }
@@ -276,8 +361,9 @@ final class OverlayView: NSView {
         if showingHint { showHint() }
     }
 
-    /// The text found on this display, in display-local points.
-    func setTextLines(_ lines: [TextLine], showingHint: Bool) {
+    /// The text found in the focused box, in display-local points. `nil`
+    /// while it is being read.
+    func setTextLines(_ lines: [TextLine]?, showingHint: Bool) {
         textLines = lines
         clearTextSelection()
         applyTextLines(animated: true)
@@ -325,8 +411,8 @@ final class OverlayView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let path = CGMutablePath()
-        for rect in TextSelection.highlightRects(of: ranges, in: textLines ?? []) {
-            let viewRect = Geometry.viewRect(fromLocal: rect, viewHeight: bounds.height).insetBy(dx: -2, dy: -1)
+        for rect in selectionViewRects {
+            let viewRect = rect.insetBy(dx: -2, dy: -1)
             path.addRoundedRect(in: viewRect, cornerWidth: min(3, viewRect.height / 2), cornerHeight: min(3, viewRect.height / 2))
         }
         textSelectionLayer.frame = bounds
@@ -335,19 +421,79 @@ final class OverlayView: NSView {
         CATransaction.commit()
     }
 
+    /// The highlighted areas, in view coordinates.
+    private var selectionViewRects: [CGRect] {
+        TextSelection.highlightRects(of: textRanges, in: textLines ?? []).map {
+            Geometry.viewRect(fromLocal: $0, viewHeight: bounds.height)
+        }
+    }
+
     private func clearTextSelection() {
         textAnchor = nil
         isDraggingText = false
         setTextRanges([:])
+        showActionBar()
     }
 
-    private func finishTextSelection() {
-        let text = TextSelection.text(of: textRanges, in: textLines ?? [])
-        guard !text.isEmpty else {
-            clearTextSelection()
+    /// Every word in the focused box.
+    private var allTextRanges: TextSelection.Ranges {
+        var ranges: TextSelection.Ranges = [:]
+        for (index, line) in (textLines ?? []).enumerated() where !line.words.isEmpty {
+            ranges[index] = 0...(line.words.count - 1)
+        }
+        return ranges
+    }
+
+    func selectAllText() {
+        guard mode == .text, textLines != nil else { return }
+        setTextRanges(allTextRanges)
+        showActionBar()
+    }
+
+    /// Puts the action bar up. With a selection it sits next to it and
+    /// offers Copy and Copy All; with none, as when text mode has just
+    /// opened, it sits beside the chip and offers Copy All, so the whole
+    /// box is one click away. The selection stays until the user starts
+    /// another, leaves text mode or closes the overlay.
+    func showActionBar() {
+        guard mode == .text, let lines = textLines, !lines.isEmpty else {
+            actionBar.hide()
             return
         }
-        delegate?.overlay(displayID, copiedText: text)
+        var avoiding: [CGRect] = hintBanner.layer.isHidden ? [] : [hintBanner.layer.frame]
+        let rects = selectionViewRects
+        if rects.isEmpty, let chipFrame = chip.frame {
+            // Next to the chip, so the box's controls are in one place and
+            // nothing covers the text.
+            actionBar.show([.copyAll], near: chipFrame, beside: true, in: bounds, avoiding: [])
+            return
+        }
+        if let frame = chip.frame { avoiding.append(frame) }
+        if let first = rects.first {
+            let anchor = rects.dropFirst().reduce(first) { $0.union($1) }
+            // Text is selected: only Copy. Copy All is offered when nothing
+            // is selected.
+            actionBar.show([.copy], near: anchor, in: bounds, avoiding: avoiding)
+        } else {
+            let box = selection.map { Geometry.viewRect(fromLocal: $0, viewHeight: bounds.height) } ?? bounds
+            actionBar.show([.copyAll], near: box, in: bounds, avoiding: avoiding)
+        }
+    }
+
+    /// Copies the selection, or everything in the box when nothing is
+    /// selected. `closing` ends the capture; otherwise the overlay stays as
+    /// it is and the bar confirms the copy.
+    private func copyText(all: Bool = false, closing: Bool) {
+        guard mode == .text, let lines = textLines else { return }
+        // Copying everything leaves the selection as it is.
+        let everything = all || textRanges.isEmpty
+        let text = TextSelection.text(of: everything ? allTextRanges : textRanges, in: lines)
+        guard !text.isEmpty else { return }
+        if !closing {
+            showActionBar()
+            actionBar.flashCopied(everything ? .copyAll : .copy)
+        }
+        delegate?.overlay(displayID, copiedText: text, closing: closing)
     }
 
     override func viewDidMoveToWindow() {
@@ -369,7 +515,7 @@ final class OverlayView: NSView {
         imageLayer.frame = bounds
         dimLayer.frame = bounds
         debugLayer.frame = bounds
-        borderLayer.frame = bounds
+        for layer in outlineLayers { layer.frame = bounds }
         textLiftLayer.frame = bounds
         CATransaction.commit()
         applySelection(animated: false)
@@ -379,90 +525,159 @@ final class OverlayView: NSView {
 
     // MARK: Drawing
 
-    private static func roundedPath(_ rect: CGRect) -> CGPath {
-        let radius = min(Motion.cornerRadius, max(0, min(rect.width, rect.height) / 2))
-        return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    private static func boxPath(_ rect: CGRect) -> CGPath {
+        CGPath(rect: rect, transform: nil)
+    }
+
+    /// A grip on each corner and the middle of each edge of `rect`. Always
+    /// eight circles, so a spring can carry them from one box to the next.
+    private static func gripsPath(_ rect: CGRect) -> CGPath {
+        let grips = CGMutablePath()
+        let d = Self.gripDiameter
+        for x in [rect.minX, rect.midX, rect.maxX] {
+            for y in [rect.minY, rect.midY, rect.maxY] where !(x == rect.midX && y == rect.midY) {
+                grips.addEllipse(in: CGRect(x: x - d / 2, y: y - d / 2, width: d, height: d))
+            }
+        }
+        return grips
+    }
+    private static let gripDiameter: CGFloat = 8
+
+    /// The paths of `outlineLayers`, in the same order, for the outline `rect`.
+    private static func outlinePaths(_ rect: CGRect) -> [CGPath] {
+        [boxPath(rect), boxPath(rect), gripsPath(rect)]
     }
 
     /// The whole view with a hole where the selection is (even-odd fill).
     private static func dimPath(bounds: CGRect, hole: CGRect?) -> CGPath {
         let path = CGMutablePath()
         path.addRect(bounds)
-        if let hole, hole.width > 0, hole.height > 0 { path.addPath(roundedPath(hole)) }
+        if let hole, hole.width > 0, hole.height > 0 { path.addPath(boxPath(hole)) }
         return path
     }
 
-    /// Moves the dimming hole, the outline and the label to the current
-    /// selection. When animated, each glides from wherever it is on screen
-    /// right now, so a new step can interrupt the previous one mid-flight.
+    /// The outline for a selection: the hairline sits just outside the box
+    /// so its contents stay clean, pulled inside where the box touches the
+    /// screen edge.
+    private func outlineRect(for rect: CGRect) -> CGRect {
+        let outline = rect.insetBy(dx: -0.5, dy: -0.5).intersection(bounds.insetBy(dx: 0.5, dy: 0.5))
+        return outline.isNull || outline.isEmpty ? rect : outline
+    }
+
+    /// Moves the dimming hole, the outline, its grips and the label to the
+    /// current selection. When animated, each glides from wherever it is on
+    /// screen right now, so a new step can interrupt the previous one
+    /// mid-flight.
     private func applySelection(animated requested: Bool) {
         let animated = requested && !Motion.isReduced
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        // Text mode dims the whole screen evenly; there is no element outline.
-        guard mode == .elements, let selection else {
+        guard let selection else {
             dimLayer.removeAnimation(forKey: Motion.animationKey)
-            borderLayer.removeAnimation(forKey: Motion.animationKey)
             dimLayer.path = Self.dimPath(bounds: bounds, hole: nil)
-            borderLayer.isHidden = true
+            for layer in outlineLayers {
+                layer.removeAnimation(forKey: Motion.animationKey)
+                layer.isHidden = true
+            }
             labelLayer.isHidden = true
             hasVisibleSelection = false
+            layoutChip()
             return
         }
 
         let rect = Geometry.viewRect(fromLocal: selection, viewHeight: bounds.height)
-        // Outline just outside the selection so its contents stay clean,
-        // pulled inside where the selection touches the screen edge.
-        var outline = rect.insetBy(dx: -1, dy: -1).intersection(bounds.insetBy(dx: 1, dy: 1))
-        if outline.isNull || outline.isEmpty { outline = rect }
+        let outline = outlineRect(for: rect)
 
-        let newDim = Self.dimPath(bounds: bounds, hole: rect)
-        let newBorder = Self.roundedPath(outline)
+        // Text mode dims the whole screen evenly, the box included: its
+        // text is lifted back out by `textLiftLayer`. The outline stays, to
+        // show which box the text comes from.
+        let newDim = Self.dimPath(bounds: bounds, hole: mode == .elements ? rect : nil)
+        let newOutline = Self.outlinePaths(outline)
 
         var fromDim: CGPath?
-        var fromBorder: CGPath?
+        var fromOutline: [CGPath]?
         if animated {
             if hasVisibleSelection {
                 fromDim = dimLayer.presentation()?.path ?? dimLayer.path
-                fromBorder = borderLayer.presentation()?.path ?? borderLayer.path
+                fromOutline = zip(outlineLayers, newOutline).map { layer, new in layer.presentation()?.path ?? layer.path ?? new }
             } else {
                 // First appearance: settle inward from slightly larger.
                 let start = rect.insetBy(dx: -10, dy: -10)
-                fromDim = Self.dimPath(bounds: bounds, hole: start)
-                fromBorder = Self.roundedPath(start)
+                fromDim = Self.dimPath(bounds: bounds, hole: mode == .elements ? start : nil)
+                fromOutline = Self.outlinePaths(start)
             }
         }
 
         dimLayer.path = newDim
-        borderLayer.path = newBorder
-        borderLayer.isHidden = false
+        for (layer, path) in zip(outlineLayers, newOutline) {
+            layer.path = path
+            layer.isHidden = false
+        }
+        // Grips crowd a tiny box; its edges can still be dragged.
+        handlesLayer.isHidden = outline.width < 40 || outline.height < 24
 
-        if animated, let fromDim, let fromBorder {
+        if animated, let fromDim, let fromOutline {
             let dimSpring = Motion.spring("path")
             dimSpring.fromValue = fromDim
             dimSpring.toValue = newDim
             dimLayer.add(dimSpring, forKey: Motion.animationKey)
 
-            let borderSpring = Motion.spring("path")
-            borderSpring.fromValue = fromBorder
-            borderSpring.toValue = newBorder
-            borderLayer.add(borderSpring, forKey: Motion.animationKey)
-
-            if !hasVisibleSelection {
-                let fade = CABasicAnimation(keyPath: "opacity")
-                fade.fromValue = 0
-                fade.toValue = 1
-                fade.duration = 0.14
-                borderLayer.add(fade, forKey: "appear")
+            for (layer, (from, to)) in zip(outlineLayers, zip(fromOutline, newOutline)) {
+                let spring = Motion.spring("path")
+                spring.fromValue = from
+                spring.toValue = to
+                layer.add(spring, forKey: Motion.animationKey)
+                if !hasVisibleSelection {
+                    let fade = CABasicAnimation(keyPath: "opacity")
+                    fade.fromValue = 0
+                    fade.toValue = 1
+                    fade.duration = 0.14
+                    layer.add(fade, forKey: "appear")
+                }
             }
         } else {
             dimLayer.removeAnimation(forKey: Motion.animationKey)
-            borderLayer.removeAnimation(forKey: Motion.animationKey)
+            for layer in outlineLayers { layer.removeAnimation(forKey: Motion.animationKey) }
         }
-        layoutLabel(around: rect, animated: animated && hasVisibleSelection)
+        if mode == .elements {
+            layoutLabel(around: rect, animated: animated && hasVisibleSelection)
+        } else {
+            labelLayer.isHidden = true
+        }
+        layoutChip()
         hasVisibleSelection = true
+    }
+
+    /// The end of the dial: the outline gives a little in the direction the
+    /// user pushed (outward for larger, inward for smaller) and springs
+    /// back, like a list scrolled past its end. It shows there is nothing
+    /// further that way, also where there is no trackpad to tap back.
+    func bounce(_ direction: StepDirection) {
+        guard let selection, !Motion.isReduced, !borderLayer.isHidden else { return }
+        let rect = Geometry.viewRect(fromLocal: selection, viewHeight: bounds.height)
+        // Less give on a small box, so a button does not double in size.
+        let give = min(6, max(2, min(rect.width, rect.height) * 0.08))
+        let pushed = rect.insetBy(dx: direction == .larger ? -give : give, dy: direction == .larger ? -give : give)
+        guard pushed.width > 0, pushed.height > 0 else { return }
+
+        func animation(from rest: CGPath?, to peak: CGPath) -> CAKeyframeAnimation? {
+            guard let rest else { return nil }
+            let bounce = CAKeyframeAnimation(keyPath: "path")
+            bounce.values = [rest, peak, rest]
+            bounce.keyTimes = [0, 0.35, 1]
+            bounce.timingFunctions = [CAMediaTimingFunction(name: .easeOut), CAMediaTimingFunction(name: .easeInEaseOut)]
+            bounce.duration = 0.26
+            return bounce
+        }
+        for (layer, peak) in zip(outlineLayers, Self.outlinePaths(outlineRect(for: pushed))) {
+            if let bounce = animation(from: layer.path, to: peak) { layer.add(bounce, forKey: "bounce") }
+        }
+        // The bright area moves with the outline. Text mode has none.
+        if mode == .elements, let dim = animation(from: dimLayer.path, to: Self.dimPath(bounds: bounds, hole: pushed)) {
+            dimLayer.add(dim, forKey: "bounce")
+        }
     }
 
     private func redrawDebug() {
@@ -546,8 +761,121 @@ final class OverlayView: NSView {
         Geometry.localPoint(fromView: convert(event.locationInWindow, from: nil), viewHeight: bounds.height)
     }
 
+    // The banner's close button. A press that starts on it never captures.
+    private var closePressed = false
+    private var closeHovered = false
+
+    private func isOnCloseButton(_ event: NSEvent) -> Bool {
+        hintBanner.closeFrame?.contains(convert(event.locationInWindow, from: nil)) ?? false
+    }
+
+    private func updateCloseHover(_ event: NSEvent) {
+        let hovered = isOnCloseButton(event)
+        let action = hovered ? nil : barAction(event)
+        actionBar.setHighlighted(action)
+        let wasOnControl = closeHovered || barHovered || chipHovered
+        barHovered = action != nil
+        let point = convert(event.locationInWindow, from: nil)
+        let onChip = !hovered && action == nil && chip.contains(point)
+        chip.setHighlighted(onChip ? chip.target(at: point) : nil)
+        if onChip, !chipHovered { delegate?.overlayPointerHoldsBox() }
+        let leftChip = chipHovered && !onChip
+        chipHovered = onChip
+        // Off the chip it goes back against the box, which its buttons may
+        // have moved.
+        if leftChip { layoutChip() }
+        if hovered != closeHovered {
+            closeHovered = hovered
+            hintBanner.setCloseHighlighted(hovered)
+        }
+        let onControl = closeHovered || barHovered || chipHovered
+        if onControl != wasOnControl { (onControl ? NSCursor.arrow : modeCursor).set() }
+
+        // On the box's edge the pointer takes hold of it: the cursor says the
+        // edge can be dragged, and the box stops following the pointer so it
+        // is still there when the drag starts.
+        let edges = onControl ? [] : resizeEdges(at: localPoint(event))
+        if !edges.isEmpty {
+            resizeCursor(for: edges).set()
+            if !resizeHovered { delegate?.overlayPointerHoldsBox() }
+        } else if resizeHovered, !onControl {
+            modeCursor.set()
+        }
+        resizeHovered = !edges.isEmpty
+    }
+
+    // MARK: Resizing the box
+    //
+    // The box can always be dragged by its edges and corners to any size,
+    // for a region that no element's box fits. It works the same for a
+    // picture and for text. Rectangles here are display-local, origin
+    // top-left, like `selection`.
+
+    private struct Edges: OptionSet {
+        let rawValue: Int
+        static let left = Edges(rawValue: 1), right = Edges(rawValue: 2)
+        static let top = Edges(rawValue: 4), bottom = Edges(rawValue: 8)
+    }
+    private var resizing: (edges: Edges, start: CGRect)?
+    private var resizeHovered = false
+    private static let edgeReach: CGFloat = 8
+    private static let minimumBox = CGSize(width: 32, height: 16)
+
+    /// The edges of the box within reach of `point`.
+    private func resizeEdges(at point: CGPoint) -> Edges {
+        guard let box = selection else { return [] }
+        let reach = Self.edgeReach
+        guard box.insetBy(dx: -reach, dy: -reach).contains(point) else { return [] }
+        var edges: Edges = []
+        if abs(point.x - box.minX) <= reach { edges.insert(.left) } else if abs(point.x - box.maxX) <= reach { edges.insert(.right) }
+        if abs(point.y - box.minY) <= reach { edges.insert(.top) } else if abs(point.y - box.maxY) <= reach { edges.insert(.bottom) }
+        return edges
+    }
+
+    private func resizeCursor(for edges: Edges) -> NSCursor {
+        let sideways = !edges.isDisjoint(with: [.left, .right])
+        let upDown = !edges.isDisjoint(with: [.top, .bottom])
+        guard sideways, upDown else { return sideways ? .resizeLeftRight : .resizeUpDown }
+        if #available(macOS 15.0, *) {
+            let position: NSCursor.FrameResizePosition = edges.contains(.top)
+                ? (edges.contains(.left) ? .topLeft : .topRight)
+                : (edges.contains(.left) ? .bottomLeft : .bottomRight)
+            return .frameResize(position: position, directions: .all)
+        }
+        return .crosshair
+    }
+
+    private func resizeBox(to point: CGPoint) {
+        guard let (edges, start) = resizing else { return }
+        let x = min(max(point.x, 0), bounds.width), y = min(max(point.y, 0), bounds.height)
+        var minX = start.minX, maxX = start.maxX, minY = start.minY, maxY = start.maxY
+        if edges.contains(.left) { minX = min(x, maxX - Self.minimumBox.width) }
+        if edges.contains(.right) { maxX = max(x, minX + Self.minimumBox.width) }
+        if edges.contains(.top) { minY = min(y, maxY - Self.minimumBox.height) }
+        if edges.contains(.bottom) { maxY = max(y, minY + Self.minimumBox.height) }
+        selection = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        applySelection(animated: false)
+    }
+
+    // The action bar's buttons, handled like the close button: a press that
+    // starts on one never starts a selection.
+    private var barPressed: TextActionBar.Action?
+    private var barHovered = false
+
+    // The chip on the selection. While the pointer is on it the selection
+    // does not follow the pointer, and a click there never captures.
+    private var chipHovered = false
+    /// Set while a press that began on the chip is down; the inner value is
+    /// the control it began on, nil for the chip's background.
+    private var chipPressed: SelectionChip.Target??
+
+    private func barAction(_ event: NSEvent) -> TextActionBar.Action? {
+        actionBar.action(at: convert(event.locationInWindow, from: nil))
+    }
+
     override func mouseMoved(with event: NSEvent) {
-        guard mode == .elements else { return }
+        updateCloseHover(event)
+        guard mode == .elements, !closeHovered, !chipHovered, !resizeHovered, resizing == nil else { return }
         delegate?.overlay(displayID, pointerMovedTo: localPoint(event))
     }
 
@@ -558,52 +886,154 @@ final class OverlayView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        closePressed = isOnCloseButton(event)
+        barPressed = closePressed ? nil : barAction(event)
+        let point = convert(event.locationInWindow, from: nil)
+        chipPressed = !closePressed && barPressed == nil && chip.contains(point) ? .some(chip.target(at: point)) : nil
+        guard !closePressed, barPressed == nil, chipPressed == nil else { return }
+        let edges = resizeEdges(at: localPoint(event))
+        if !edges.isEmpty, let box = selection {
+            resizing = (edges, box)
+            return
+        }
         guard mode == .text else { return }
         clearTextSelection()
         textAnchor = localPoint(event)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard mode == .text else {
-            delegate?.overlay(displayID, pointerMovedTo: localPoint(event))
+        guard !closePressed, barPressed == nil, chipPressed == nil else { return }
+        // In elements mode the box holds still while the button is down:
+        // pressing a trackpad drags the pointer a little, and the click
+        // must capture the box that was on screen when it began.
+        if resizing != nil {
+            // In text mode the text is read again for the new box when the
+            // drag ends.
+            setTextRanges([:])
+            actionBar.hide()
+            resizeBox(to: localPoint(event))
             return
         }
+        guard mode == .text else { return }
         guard let anchor = textAnchor else { return }
         let point = localPoint(event)
         // A few points of slack, so a click with a shaky hand is not a drag.
         if !isDraggingText, hypot(point.x - anchor.x, point.y - anchor.y) < 3 { return }
         isDraggingText = true
+        actionBar.hide()   // back, next to the selection, when the drag ends
         selectText(from: anchor, to: point)
     }
 
     override func mouseUp(with event: NSEvent) {
+        if closePressed {
+            closePressed = false
+            if isOnCloseButton(event) { delegate?.overlayCancelled() }
+            return
+        }
+        if let pressed = barPressed {
+            barPressed = nil
+            if barAction(event) == pressed { copyText(all: pressed == .copyAll, closing: false) }
+            return
+        }
+        if let pressed = chipPressed {
+            chipPressed = nil
+            let point = convert(event.locationInWindow, from: nil)
+            guard let target = pressed, chip.target(at: point) == target else { return }
+            switch target {
+            case .smaller: delegate?.overlayChipZoomed(.smaller)
+            case .larger: delegate?.overlayChipZoomed(.larger)
+            case let .move(direction): delegate?.overlayChipMoved(direction)
+            case .mode: delegate?.overlayToggledTextMode()
+            }
+            return
+        }
+        if let (_, start) = resizing {
+            resizing = nil
+            if let box = selection, !Self.isSame(box, start) {
+                delegate?.overlay(displayID, resizedBoxTo: box)
+            }
+            return
+        }
         guard mode == .text else {
-            delegate?.overlay(displayID, pointerMovedTo: localPoint(event))
             delegate?.overlayConfirmed()
             return
         }
         defer { textAnchor = nil; isDraggingText = false }
+        // Nothing is copied yet: the selection stays, with the action bar
+        // beside it, until the user copies it or starts another.
         if isDraggingText {
-            finishTextSelection()
+            showActionBar()
             return
         }
         // Double click takes a word, triple click a line, as in a document.
-        // A single click does nothing: nothing was chosen yet.
+        // A single click clears the selection, which mouseDown already did.
         guard event.clickCount >= 2, let lines = textLines,
               let position = TextSelection.position(at: localPoint(event), in: lines, maxDistance: 6)
         else { return }
         let lastWord = lines[position.line].words.count - 1
         setTextRanges([position.line: event.clickCount == 2 ? position.word...position.word : 0...lastWord])
-        finishTextSelection()
+        showActionBar()
     }
 
-    override func rightMouseUp(with event: NSEvent) {
-        delegate?.overlayCancelled()
-    }
+    // A right click does nothing. It used to cancel, but on a trackpad a
+    // two-finger tap is a right click, and one slips out easily at the end
+    // of a two-finger scroll. Esc and the banner's close button cancel.
+    override func rightMouseDown(with event: NSEvent) {}
+    override func rightMouseUp(with event: NSEvent) {}
 
     override func scrollWheel(with event: NSEvent) {
-        guard mode == .elements else { return }
+        // In text mode this resizes the box the text is read from.
         delegate?.overlayScrolled(event)
+    }
+
+    // MARK: Pinch
+    //
+    // The overlay does not make Screenshotter the active app, and the system
+    // sends its own pinch events (`magnify`) only to the active app. Raw
+    // touches do reach the view under the pointer, so the pinch is read from
+    // those: the change in distance between two fingers.
+
+    private enum Pinch {
+        /// Finger travel (points on the trackpad) that counts as a
+        /// magnification of 1. A comfortable pinch is 100 to 150.
+        static let travelPerUnit: CGFloat = 250
+        /// The distance must change this much before a pinch starts, so the
+        /// wobble of a two-finger scroll is not taken for one.
+        static let deadZone: CGFloat = 12
+    }
+    private var pinchStart: CGFloat?
+    private var pinchLast: CGFloat?
+
+    override func touchesBegan(with event: NSEvent) { trackPinch(event) }
+    override func touchesMoved(with event: NSEvent) { trackPinch(event) }
+    override func touchesEnded(with event: NSEvent) { trackPinch(event) }
+    override func touchesCancelled(with event: NSEvent) { trackPinch(event) }
+
+    private func trackPinch(_ event: NSEvent) {
+        let touches = Array(event.touches(matching: .touching, in: self))
+        guard touches.count == 2 else {
+            pinchStart = nil
+            pinchLast = nil
+            return
+        }
+        let size = touches[0].deviceSize
+        let distance = hypot(
+            (touches[0].normalizedPosition.x - touches[1].normalizedPosition.x) * size.width,
+            (touches[0].normalizedPosition.y - touches[1].normalizedPosition.y) * size.height
+        )
+        guard let start = pinchStart else {
+            pinchStart = distance
+            return
+        }
+        guard let last = pinchLast else {
+            if abs(distance - start) > Pinch.deadZone {
+                pinchLast = distance
+                delegate?.overlayPinched(magnification: 0, gestureBegan: true)
+            }
+            return
+        }
+        pinchLast = distance
+        delegate?.overlayPinched(magnification: (distance - last) / Pinch.travelPerUnit, gestureBegan: false)
     }
 
     private var modeCursor: NSCursor { mode == .text ? .iBeam : .crosshair }
@@ -620,16 +1050,44 @@ final class OverlayView: NSView {
         let key = Int(event.keyCode)
         if key == 53 { delegate?.overlayCancelled(); return }           // Esc
         if key == 17 { delegate?.overlayToggledTextMode(); return }     // T
-        guard mode == .elements else { return }
+        switch key {
+        case 24, 69: delegate?.overlayStepped(.larger); return  // =, keypad +
+        case 27, 78: delegate?.overlayStepped(.smaller); return // -, keypad -
+        default: break
+        }
+        guard mode == .elements else {
+            if key == 36 || key == 76 { copyText(closing: true) }   // Return, Enter
+            return
+        }
+        let arrows: [Int: MoveDirection] = [123: .left, 124: .right, 126: .up, 125: .down]
+        if let direction = arrows[key], event.modifierFlags.contains(.shift) {
+            delegate?.overlayExtended(direction)
+            return
+        }
         switch key {
         case 36, 76, 49: delegate?.overlayConfirmed()           // Return, Enter, Space
-        case 126, 24, 69: delegate?.overlayStepped(.larger)     // Up, =, keypad +
-        case 125, 27, 78: delegate?.overlayStepped(.smaller)    // Down, -, keypad -
+        case 123: delegate?.overlayMoved(.left)
+        case 124: delegate?.overlayMoved(.right)
+        case 126: delegate?.overlayMoved(.up)
+        case 125: delegate?.overlayMoved(.down)
         case 2: delegate?.overlayToggledDebug()                 // D
         default: break
         }
     }
 
-    // Swallow the system beep for keys we do not handle.
-    override func performKeyEquivalent(with event: NSEvent) -> Bool { true }
+    // Swallow the system beep for keys we do not handle. Arrow keys count as
+    // function keys, which AppKit offers here first and, once this returns
+    // true, never sends to `keyDown`. So they are passed on by hand. Command
+    // shortcuts also arrive here and nowhere else.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return true }
+        let key = Int(event.keyCode)
+        if (123...126).contains(key) {
+            keyDown(with: event)
+        } else if mode == .text, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+            if key == 8 { copyText(closing: false) }    // ⌘C
+            if key == 0 { selectAllText() }             // ⌘A
+        }
+        return true
+    }
 }

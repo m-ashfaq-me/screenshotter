@@ -28,6 +28,9 @@ enum CandidateDumper {
         /// After filtering, merging and sorting: what scrolling walks through.
         var pool: [Candidate]
         var initialIndex: Int?
+        /// How likely each pool candidate is to be wanted; the highest is
+        /// the starting selection.
+        var initialScores: [Double]
         var notes: [String]
     }
 
@@ -77,7 +80,11 @@ enum CandidateDumper {
                 notes.append("accessibility: \(chain.count) elements in \(Log.milliseconds(since: started))")
                 for candidate in chain {
                     let visible = candidate.rect.intersection(window.bounds)
-                    if !visible.isNull { raw.append(Candidate(rect: visible, sources: .accessibility, label: candidate.label)) }
+                    if !visible.isNull {
+                        var clipped = candidate
+                        clipped.rect = visible
+                        raw.append(clipped)
+                    }
                 }
             } else {
                 notes.append("accessibility: skipped, this process is not trusted for Accessibility")
@@ -97,7 +104,8 @@ enum CandidateDumper {
             point: .init(x: point.x, y: point.y),
             display: display.map { .init(x: $0.frame.minX, y: $0.frame.minY, width: $0.frame.width, height: $0.frame.height, scale: $0.scale) },
             permissions: .init(screenRecording: Permissions.hasScreenRecording, accessibility: Permissions.hasAccessibility),
-            window: window, raw: raw, pool: pool.candidates, initialIndex: pool.initialIndex, notes: notes
+            window: window, raw: raw, pool: pool.candidates, initialIndex: pool.initialIndex,
+            initialScores: pool.initialScores().map { (Double($0) * 100).rounded() / 100 }, notes: notes
         )
 
         let encoder = JSONEncoder()

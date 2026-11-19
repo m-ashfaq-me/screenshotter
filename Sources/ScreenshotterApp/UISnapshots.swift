@@ -16,7 +16,7 @@ enum UISnapshots {
     static let usage = """
     usage: Screenshotter --render-ui DIR [--frame PNG] [--point X,Y] [--steps N]
 
-      DIR          where to write onboarding.png, settings.png, preview.png, overlay.png, overlay-text.png
+      DIR          where to write onboarding.png, settings.png, preview.png, overlay.png, overlay-text-open.png, overlay-text.png
       --frame PNG  image to use as the frozen screen (as captured from a 2x display)
       --point X,Y  cursor position on that image, in points (default: its centre)
       --steps N    scroll the selection N steps larger before drawing
@@ -92,6 +92,7 @@ enum UISnapshots {
                 let rect = pool.candidates[selected].rect
                 let label = debug ? "\(pool.candidates[selected].sources.names.joined(separator: "+"))  [\(selected + 1)/\(pool.candidates.count)]" : nil
                 view.setSelection(rect, label: label)
+                view.setChip(SelectionChip.State(canGrow: pool.step(from: selected, .larger) != selected))
             }
             guard let layer = view.layer else { continue }
             try write(render(layer: layer, size: geometry.frame.size, scale: scale), to: directory.appendingPathComponent(name))
@@ -102,9 +103,22 @@ enum UISnapshots {
         let textView = OverlayView(frame: NSRect(origin: .zero, size: geometry.frame.size), image: image, scale: scale, displayID: 0)
         textView.layoutSubtreeIfNeeded()
         textView.setMode(.text, showingHint: false)
-        textView.setTextLines(TextRecognizer.lines(in: image, size: geometry.frame.size) ?? [], showingHint: false)
+        // Only the text inside the focused box, as the controller does it.
+        let box = selected.map { pool.candidates[$0].rect } ?? geometry.frame
+        let all = TextRecognizer.lines(in: image, size: geometry.frame.size) ?? []
+        textView.setSelection(box, label: nil)
+        if let selected {
+            textView.setChip(SelectionChip.State(canGrow: pool.step(from: selected, .larger) != selected))
+        }
+        textView.setTextLines(all.filter { box.insetBy(dx: -2, dy: -2).contains($0.rect) }, showingHint: false)
         textView.showHint()
+        // As text mode opens: nothing selected, Copy All against the box.
+        textView.showActionBar()
+        if let layer = textView.layer {
+            try write(render(layer: layer, size: geometry.frame.size, scale: scale), to: directory.appendingPathComponent("overlay-text-open.png"))
+        }
         textView.selectText(from: cursor, to: CGPoint(x: cursor.x + 260, y: cursor.y + 70))
+        textView.showActionBar()
         if let layer = textView.layer {
             try write(render(layer: layer, size: geometry.frame.size, scale: scale), to: directory.appendingPathComponent("overlay-text.png"))
         }

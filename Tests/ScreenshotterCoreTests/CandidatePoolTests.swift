@@ -76,11 +76,12 @@ final class CandidatePoolTests: XCTestCase {
 
     func testDiscardsSmallRectangles() {
         let pool = CandidatePool([
-            Candidate(rect: CGRect(x: 395, y: 295, width: 11, height: 40), sources: .accessibility),
-            Candidate(rect: CGRect(x: 395, y: 295, width: 40, height: 11), sources: .accessibility),
-            Candidate(rect: CGRect(x: 395, y: 295, width: 12, height: 12), sources: .accessibility),
+            Candidate(rect: CGRect(x: 395, y: 295, width: 15, height: 40), sources: .accessibility),   // too thin
+            Candidate(rect: CGRect(x: 395, y: 295, width: 40, height: 15), sources: .accessibility),
+            Candidate(rect: CGRect(x: 395, y: 295, width: 24, height: 24), sources: .accessibility),   // a lone icon
+            Candidate(rect: CGRect(x: 395, y: 295, width: 32, height: 16), sources: .accessibility),   // a short label
         ], cursor: cursor)
-        XCTAssertEqual(pool.candidates.map(\.rect), [CGRect(x: 395, y: 295, width: 12, height: 12)])
+        XCTAssertEqual(pool.candidates.map(\.rect), [CGRect(x: 395, y: 295, width: 32, height: 16)])
     }
 
     func testDiscardsRectanglesNotContainingTheCursor() {
@@ -191,6 +192,19 @@ final class CandidatePoolTests: XCTestCase {
 
     // MARK: Stepping
 
+    func testStopsAreTheDialAsScrollingWalksIt() {
+        // Areas 100, 121, 144, 196, 400 (x100).
+        let pool = CandidatePool([100, 110, 120, 140, 200].map { square($0, .visual) }, cursor: cursor, rules: noMerge)
+        let fromSmallest = pool.stops(through: 0)
+        XCTAssertEqual(fromSmallest.indices, [0, 2, 3, 4])
+        XCTAssertEqual(fromSmallest.position, 0)
+        // A selection that scrolling would skip is still a stop of its own dial.
+        let fromSkipped = pool.stops(through: 1)
+        XCTAssertEqual(fromSkipped.indices, [0, 1, 3, 4])
+        XCTAssertEqual(fromSkipped.position, 1)
+        XCTAssertTrue(CandidatePool([], cursor: cursor).stops(through: 0).indices.isEmpty)
+    }
+
     func testStepSkipsCandidatesThatChangeAreaByLessThanThirtyPercent() {
         // Areas 100, 121, 144, 196, 400 (x100).
         let pool = CandidatePool([100, 110, 120, 140, 200].map { square($0, .visual) }, cursor: cursor, rules: noMerge)
@@ -231,8 +245,9 @@ final class CandidatePoolTests: XCTestCase {
         raw.append(Candidate(rect: display, sources: .display))
         let pool = CandidatePool(raw, cursor: cursor, bounds: display)
 
-        var index = try! XCTUnwrap(pool.initialIndex)
-        XCTAssertEqual(index, 0)
+        // From the button, the smallest candidate, whatever the starting
+        // selection would be.
+        var index = 0
         var steps = 0
         while index < pool.candidates.count - 1 {
             let next = pool.step(from: index, .larger)
@@ -251,7 +266,7 @@ final class CandidatePoolTests: XCTestCase {
 
     // MARK: Initial selection
 
-    func testInitialSelectionPrefersSmallestTwoSourceElement() {
+    func testInitialSelectionPrefersTheCardOverTheButtonInsideIt() {
         let pool = CandidatePool([
             square(20, .accessibility),                 // a label inside the button
             square(60, .accessibility), square(61, .visual),   // the button, seen twice
@@ -260,7 +275,7 @@ final class CandidatePoolTests: XCTestCase {
             Candidate(rect: display, sources: .display),
         ], cursor: cursor, bounds: display)
         let initial = try! XCTUnwrap(pool.initialIndex)
-        XCTAssertEqual(pool.candidates[initial].rect.width, 60)
+        XCTAssertEqual(pool.candidates[initial].rect.width, 300)
         XCTAssertEqual(pool.candidates[initial].sources, [.accessibility, .visual])
     }
 
@@ -274,7 +289,64 @@ final class CandidatePoolTests: XCTestCase {
             Candidate(rect: display, sources: .display),
         ], cursor: cursor, bounds: display)
         let initial = try! XCTUnwrap(pool.initialIndex)
-        XCTAssertEqual(pool.candidates[initial].rect.width, 40)
+        XCTAssertEqual(pool.candidates[initial].rect.width, 200)
+    }
+
+    func testInitialSelectionSkipsTheControlsOfARealElementChain() {
+        // A chat message: text run, the message group, the list, the scroll
+        // area and the split group around it, in a 1200x800 window.
+        let window = CGRect(x: 100, y: 50, width: 1200, height: 800)
+        let pool = CandidatePool([
+            Candidate(rect: CGRect(x: 380, y: 292, width: 240, height: 17), sources: .accessibility, role: "AXStaticText"),
+            Candidate(rect: CGRect(x: 360, y: 260, width: 640, height: 90), sources: .accessibility, role: "AXGroup"),
+            Candidate(rect: CGRect(x: 340, y: 100, width: 940, height: 640), sources: .accessibility, role: "AXList"),
+            Candidate(rect: CGRect(x: 340, y: 90, width: 950, height: 700), sources: .accessibility, role: "AXScrollArea"),
+            Candidate(rect: CGRect(x: 100, y: 78, width: 1200, height: 772), sources: .accessibility, role: "AXSplitGroup"),
+            Candidate(rect: window, sources: .window),
+            Candidate(rect: display, sources: .display),
+        ], cursor: cursor, bounds: display)
+        let initial = try! XCTUnwrap(pool.initialIndex)
+        XCTAssertEqual(pool.candidates[initial].role, "AXGroup")
+    }
+
+    func testInitialSelectionPrefersContentRolesOverControls() {
+        // About the same size: the image is the thing to capture.
+        let pool = CandidatePool([
+            Candidate(rect: CGRect(x: 300, y: 250, width: 220, height: 110), sources: .accessibility, role: "AXButton"),
+            Candidate(rect: CGRect(x: 290, y: 240, width: 240, height: 130), sources: .accessibility, role: "AXImage"),
+            square(600, .window),
+        ], cursor: cursor, bounds: display)
+        XCTAssertEqual(pool.candidates[pool.initialIndex!].role, "AXImage")
+    }
+
+    func testInitialSelectionIsTheWindowWhenOnlyTinyControlsAreInside() {
+        // A canvas app: the accessibility tree has nothing but a small icon.
+        let pool = CandidatePool([
+            Candidate(rect: CGRect(x: 390, y: 290, width: 32, height: 32), sources: .accessibility, role: "AXButton"),
+            square(600, .window),
+            Candidate(rect: display, sources: .display),
+        ], cursor: cursor, bounds: display)
+        XCTAssertTrue(pool.candidates[pool.initialIndex!].sources.contains(.window))
+    }
+
+    func testInitialSelectionAvoidsStripsAndNearWindowContainers() {
+        let window = CGRect(x: 100, y: 0, width: 600, height: 600)
+        let pool = CandidatePool([
+            Candidate(rect: CGRect(x: 100, y: 285, width: 600, height: 30), sources: .accessibility, role: "AXToolbar"),
+            Candidate(rect: CGRect(x: 250, y: 200, width: 300, height: 200), sources: .accessibility),
+            Candidate(rect: CGRect(x: 102, y: 2, width: 596, height: 560), sources: .accessibility),
+            Candidate(rect: window, sources: .window),
+        ], cursor: cursor, bounds: display, rules: noMerge)
+        XCTAssertEqual(pool.candidates[pool.initialIndex!].rect.size, CGSize(width: 300, height: 200))
+    }
+
+    func testMergingKeepsTheAccessibilityRole() {
+        let pool = CandidatePool([
+            Candidate(rect: CGRect(x: 300, y: 200, width: 200, height: 200), sources: .accessibility, role: "AXImage"),
+            Candidate(rect: CGRect(x: 299, y: 199, width: 202, height: 202), sources: .visual),
+        ], cursor: cursor)
+        XCTAssertEqual(pool.candidates.count, 1)
+        XCTAssertEqual(pool.candidates[0].role, "AXImage")
     }
 
     func testInitialSelectionFallsBackToVisualThenWindowThenDisplay() {
@@ -308,7 +380,7 @@ final class CandidatePoolTests: XCTestCase {
     // MARK: Codable
 
     func testCandidateRoundTripsThroughJSON() throws {
-        let candidate = Candidate(rect: CGRect(x: 1.5, y: 2, width: 30, height: 40), sources: [.accessibility, .visual], label: "AXButton")
+        let candidate = Candidate(rect: CGRect(x: 1.5, y: 2, width: 30, height: 40), sources: [.accessibility, .visual], label: "AXButton", role: "AXButton")
         let data = try JSONEncoder().encode(candidate)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(json["sources"] as? [String], ["accessibility", "visual"])

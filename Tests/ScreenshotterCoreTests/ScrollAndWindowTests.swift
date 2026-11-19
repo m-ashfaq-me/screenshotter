@@ -29,6 +29,19 @@ final class ScrollStepperTests: XCTestCase {
         XCTAssertEqual(steps, 2)
     }
 
+    func testLaterStepsInOneGestureCanTakeMoreTravel() {
+        var stepper = ScrollStepper()
+        stepper.trackpadThreshold = 30
+        stepper.trackpadRepeatThreshold = 60
+        XCTAssertEqual(stepper.feed(delta: 30, isPrecise: true, gestureBegan: true), 1)
+        XCTAssertEqual(stepper.feed(delta: 59, isPrecise: true), 0)
+        XCTAssertEqual(stepper.feed(delta: 1, isPrecise: true), 1)
+        // One big delta: 30 for the first step, then 60 each.
+        XCTAssertEqual(stepper.feed(delta: 150, isPrecise: true, gestureBegan: true), 3)
+        // Turning round is a first step again.
+        XCTAssertEqual(stepper.feed(delta: -30, isPrecise: true), -1)
+    }
+
     func testMomentumIsIgnored() {
         var stepper = ScrollStepper()
         stepper.trackpadThreshold = 30

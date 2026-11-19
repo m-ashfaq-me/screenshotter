@@ -53,11 +53,20 @@ public struct Candidate: Equatable, Sendable {
     public var sources: CandidateSource
     /// Free-form description for debugging (accessibility role, window owner).
     public var label: String?
+    /// The accessibility role (`AXButton`, `AXImage`, ...) when the
+    /// accessibility tree found this rectangle. The starting selection is
+    /// scored on it.
+    public var role: String?
+    /// One item of a list or grid: siblings of the same size are lined up
+    /// beside it (see `ListDetection`).
+    public var isListItem: Bool
 
-    public init(rect: CGRect, sources: CandidateSource, label: String? = nil) {
+    public init(rect: CGRect, sources: CandidateSource, label: String? = nil, role: String? = nil, isListItem: Bool = false) {
         self.rect = rect
         self.sources = sources
         self.label = label
+        self.role = role
+        self.isListItem = isListItem
     }
 
     public var area: CGFloat { rect.width * rect.height }
@@ -65,7 +74,7 @@ public struct Candidate: Equatable, Sendable {
 
 extension Candidate: Codable {
     private enum CodingKeys: String, CodingKey {
-        case x, y, width, height, sources, label
+        case x, y, width, height, sources, label, role, listItem
     }
 
     public init(from decoder: Decoder) throws {
@@ -78,6 +87,8 @@ extension Candidate: Codable {
         )
         sources = CandidateSource(names: try c.decode([String].self, forKey: .sources))
         label = try c.decodeIfPresent(String.self, forKey: .label)
+        role = try c.decodeIfPresent(String.self, forKey: .role)
+        isListItem = try c.decodeIfPresent(Bool.self, forKey: .listItem) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -88,5 +99,7 @@ extension Candidate: Codable {
         try c.encode(rect.height, forKey: .height)
         try c.encode(sources.names, forKey: .sources)
         try c.encodeIfPresent(label, forKey: .label)
+        try c.encodeIfPresent(role, forKey: .role)
+        if isListItem { try c.encode(true, forKey: .listItem) }
     }
 }

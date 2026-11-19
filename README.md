@@ -18,17 +18,38 @@ The capture goes to the clipboard and appears as a floating thumbnail you can dr
 
 | Input | Action |
 |---|---|
-| Scroll, ↑ ↓, + − | Larger or smaller selection |
+| Move the pointer | Select what is under it, at the current size level |
+| Scroll or pinch | Larger or smaller selection, toward what's under the pointer |
+| + − | Parent, or first child in reading order. − after + goes back to the child you came from |
+| ← → ↑ ↓, or swipe sideways with two fingers | Move to the neighbouring box in that direction |
+| ⇧↓ ⇧↑ (⇧→ ⇧← for cards side by side) | Add the next item of a list to the selection, or give one back: several emails, files or rows in one capture |
 | Click, Return, Space | Capture |
-| T | Text mode: select text instead of an element |
-| Esc, right click, hotkey again | Cancel |
+| T | Text mode: select text inside the highlighted box |
+| − + and the arrows on the chip | Same as the − + and arrow keys |
+| **Text** on the chip | Same as T |
+| Drag the box's edges or corners | Any size. The box then stays put until you scroll or use the arrow keys |
+| Esc, the ✕ on the hint bar, hotkey again | Cancel |
 | D | Show every candidate, colour coded by source |
+
+The box is outlined like the macOS screenshot tool's selection, with round grips on its corners and edges. Its edges can always be dragged: with the pointer on an edge the box stops following it, and the drag makes the box any size. A click then captures it as it is, and text mode reads the text inside it. Scrolling or the arrow keys return to an element's own box.
+
+When the box has stayed put for a moment, a small chip appears against it. Its − and + buttons do what the keys do: + goes to the parent, − to the first child in reading order, and + dims when nothing is larger. Its arrows move the box to the next one over at the same size, like the arrow keys. Its **Text** button switches to text mode and back. Scrolling shows the chip at once. At either end of the levels the outline bounces, with a tap on trackpads that have haptics, to show there is nothing further that way.
 
 After a capture: drag the thumbnail into another app, click it to open in Preview, or hover for copy, save and close.
 
 ### Text mode
 
-Press **T** on the frozen screen to copy text instead of taking a picture. The text on screen stays bright while everything else dims, so you can see what can be selected. Drag across it as you would in a document and let go: the selection is copied as plain text and the overlay closes. Double-click copies a word, triple-click a line. **T** again returns to elements.
+Press **T** on the frozen screen to copy text instead of taking a picture. Text mode works on the box that is highlighted when you press it: the text inside that box stays bright while everything else dims, and a selection cannot run into what is beside the box. Scroll or pinch to make the box larger or smaller, or drag its edges to any size; the text is read again for the new box.
+
+Drag across the text as you would in a document. Double-click selects a word, triple-click a line, **⌘A** everything in the box. Nothing is copied until you ask, and the overlay stays open so you can adjust the selection or copy several pieces:
+
+| Input | Action |
+|---|---|
+| **Return** | Copy and close. With nothing selected, copies all the text in the box |
+| **⌘C**, or **Copy** in the bar beside the selection | Copy and stay open |
+| **Copy All** in the bar, which is up as soon as text mode opens | Copy all the text in the box and stay open |
+| **T** | Back to elements |
+| **Esc** | Close |
 
 The text is read on this Mac with the Vision framework. The copy keeps line breaks, blank lines and indentation as closely as it can, and leaves out text in a neighbouring column such as a sidebar.
 
