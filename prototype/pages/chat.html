@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Borderless chat</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { display: flex; }
+  .side { width: 190px; background: #f4f2f7; padding: 14px 12px; }
+  .side h2 { font-size: 14px; margin-bottom: 12px; }
+  .side li { list-style: none; padding: 4px 8px; border-radius: 6px; color: #4a4a55; }
+  .side li.on { background: #e2dcef; color: #1d1d1f; font-weight: 600; }
+  .main { flex: 1; display: flex; flex-direction: column; }
+  .head { padding: 12px 20px; border-bottom: 1px solid #e6e6ea; font-weight: 600; }
+  .list { flex: 1; padding: 16px 20px 0; display: flex; flex-direction: column; gap: 18px; }
+  .msg { display: flex; gap: 10px; }
+  .avatar { width: 34px; height: 34px; border-radius: 8px; flex: none; }
+  .name { font-weight: 600; }
+  .name span { font-weight: 400; font-size: 11px; margin-left: 6px; }
+  .shot { display: block; width: 230px; height: 96px; margin-top: 6px; border-radius: 8px;
+          background: linear-gradient(135deg, #5b8def, #b06ab3); }
+  .composer { margin: 0 20px 16px; height: 44px; border: 1px solid #c9c9d1; border-radius: 10px;
+              padding: 12px 14px; }
+</style>
+<div class="side" data-case="sidebar" data-cursor-at="0.7,0.8">
+  <h2>Northwind</h2>
+  <ul>
+    <li># announcements</li><li class="on"># design-review</li><li># engineering</li>
+    <li># random</li><li># support</li><li># releases</li>
+  </ul>
+</div>
+<div class="main">
+  <div class="head"># design-review</div>
+  <div class="list">
+    <div class="msg" data-case="message, pointer on its text">
+      <div class="avatar" style="background:#e8825a"></div>
+      <div>
+        <div class="name">Priya Raman<span class="muted">9:41</span></div>
+        <div data-cursor="message, pointer on its text">The spacing on the settings page looks off to me. The rows are
+          tighter than the ones in the sidebar, and the toggle sits a little low.</div>
+      </div>
+    </div>
+    <div class="msg" data-case="message with a picture, pointer on its text">
+      <div class="avatar" data-cursor="message, pointer on its avatar" style="background:#4aa3a2"></div>
+      <div>
+        <div class="name">Tomás Ortega<span class="muted">9:44</span></div>
+        <div data-cursor="message with a picture, pointer on its text">Agreed. Here is the version with the larger row height.</div>
+        <div class="shot" data-case="picture in a message"></div>
+      </div>
+    </div>
+    <div class="msg">
+      <div class="avatar" style="background:#7a6ee0"></div>
+      <div>
+        <div class="name">Mei Lin<span class="muted">9:52</span></div>
+        <div>That reads much better. Can we ship it this week?</div>
+      </div>
+    </div>
+  </div>
+  <div class="composer muted" data-case="composer">Message #design-review</div>
+</div>

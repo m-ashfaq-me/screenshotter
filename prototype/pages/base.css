@@ -1,0 +1,5 @@
+/* Shared by the rendered test pages. 800x500 CSS pixels at 2x, like the drawn fixtures. */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 800px; height: 500px; overflow: hidden; }
+body { font: 13px/1.45 Inter, sans-serif; color: #1d1d1f; background: #fff; -webkit-font-smoothing: antialiased; }
+.muted { color: #6e6e73; }
