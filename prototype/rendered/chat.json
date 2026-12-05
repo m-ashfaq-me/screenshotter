@@ -1,0 +1,86 @@
+{
+  "image": "chat.png",
+  "scale": 2,
+  "match": "iou",
+  "note": "Rendered by Chromium from prototype/pages/chat.html. Not a screenshot of a real app.",
+  "cases": [
+    {
+      "name": "sidebar",
+      "cursor": [
+        266,
+        800
+      ],
+      "expect": [
+        0,
+        0,
+        380,
+        1000
+      ]
+    },
+    {
+      "name": "message, pointer on its text",
+      "cursor": [
+        1026,
+        194
+      ],
+      "expect": [
+        420,
+        120,
+        1124,
+        109
+      ]
+    },
+    {
+      "name": "message with a picture, pointer on its text",
+      "cursor": [
+        839,
+        324
+      ],
+      "expect": [
+        420,
+        269,
+        750,
+        279
+      ]
+    },
+    {
+      "name": "picture in a message",
+      "cursor": [
+        738,
+        452
+      ],
+      "expect": [
+        508,
+        356,
+        460,
+        192
+      ]
+    },
+    {
+      "name": "composer",
+      "cursor": [
+        990,
+        924
+      ],
+      "expect": [
+        420,
+        880,
+        1140,
+        88
+      ]
+    },
+    {
+      "name": "message, pointer on its avatar",
+      "cursor": [
+        454,
+        303
+      ],
+      "expect": [
+        420,
+        269,
+        750,
+        279
+      ]
+    }
+  ]
+}

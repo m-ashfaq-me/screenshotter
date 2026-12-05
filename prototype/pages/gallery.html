@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Photo gallery</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { padding: 22px 28px; }
+  h1 { font-size: 20px; margin-bottom: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  img { display: block; width: 100%; height: 148px; object-fit: cover; border-radius: 8px; }
+  figcaption { margin-top: 6px; font-weight: 600; }
+  .wide { margin-top: 22px; display: flex; gap: 16px; align-items: center; }
+  .wide img { width: 300px; height: 150px; flex: none; }
+</style>
+<h1>Photos</h1>
+<div class="grid">
+  <figure data-case="photograph with its caption" data-cursor-at="0.5,0.3">
+    <img src="img/landscape.jpg" data-case="photograph, pointer on its sky" data-solid data-cursor-at="0.3,0.2"
+         data-also="photograph, pointer on its hills@0.5,0.7|photograph, pointer on its lake@0.4,0.92">
+    <figcaption>Morning at the lake</figcaption>
+    <div class="muted">12 March</div>
+  </figure>
+  <figure>
+    <img src="img/interior.jpg" data-case="photograph, pointer on a flat wall" data-solid data-cursor-at="0.5,0.12"
+         data-also="photograph, pointer on a window in it@0.74,0.3|photograph, pointer on a frame in it@0.23,0.3">
+    <figcaption>The new studio</figcaption>
+    <div class="muted">2 April</div>
+  </figure>
+  <figure>
+    <img src="img/bokeh.jpg" data-case="photograph of lights" data-solid data-cursor-at="0.45,0.45">
+    <figcaption>City at night</figcaption>
+    <div class="muted">19 April</div>
+  </figure>
+</div>
+<div class="wide" data-case="photograph with text beside it" data-cursor-at="0.75,0.5">
+  <img src="img/interior.jpg" data-case="second photograph, pointer on its table" data-solid data-cursor-at="0.8,0.85">
+  <div>
+    <h3>Album: Moving in</h3>
+    <p class="muted">Forty-two photos from the first week in the new studio, sorted by day.</p>
+  </div>
+</div>

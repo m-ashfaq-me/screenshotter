@@ -1,0 +1,99 @@
+{
+  "image": "hero.png",
+  "scale": 2,
+  "match": "iou",
+  "note": "Rendered by Chromium from prototype/pages/hero.html. Not a screenshot of a real app.",
+  "cases": [
+    {
+      "name": "banner picture",
+      "cursor": [
+        1360,
+        368
+      ],
+      "expect": [
+        0,
+        0,
+        1600,
+        460
+      ]
+    },
+    {
+      "name": "heading and subtitle over a picture",
+      "cursor": [
+        337,
+        133
+      ],
+      "expect": [
+        80,
+        90,
+        643,
+        123
+      ]
+    },
+    {
+      "name": "filled button over a picture",
+      "cursor": [
+        182,
+        281
+      ],
+      "expect": [
+        80,
+        249,
+        204,
+        66
+      ]
+    },
+    {
+      "name": "outlined button over a picture",
+      "cursor": [
+        414,
+        281
+      ],
+      "expect": [
+        304,
+        249,
+        220,
+        66
+      ]
+    },
+    {
+      "name": "picture tile with a caption over it",
+      "cursor": [
+        310,
+        644
+      ],
+      "expect": [
+        80,
+        504,
+        460,
+        400
+      ]
+    },
+    {
+      "name": "pill label over a picture",
+      "cursor": [
+        150,
+        548
+      ],
+      "expect": [
+        104,
+        528,
+        92,
+        40
+      ]
+    },
+    {
+      "name": "caption over a picture",
+      "cursor": [
+        284,
+        840
+      ],
+      "expect": [
+        108,
+        804,
+        351,
+        73
+      ]
+    }
+  ]
+}

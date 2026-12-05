@@ -1,0 +1,60 @@
+{
+  "image": "settings.png",
+  "scale": 2,
+  "match": "iou",
+  "note": "Rendered by Chromium from prototype/pages/settings.html. Not a screenshot of a real app.",
+  "cases": [
+    {
+      "name": "selected sidebar item",
+      "cursor": [
+        199,
+        119
+      ],
+      "expect": [
+        20,
+        90,
+        358,
+        58
+      ]
+    },
+    {
+      "name": "group of rows",
+      "cursor": [
+        1000,
+        286
+      ],
+      "expect": [
+        452,
+        160,
+        1096,
+        242
+      ]
+    },
+    {
+      "name": "row between hairlines",
+      "cursor": [
+        605,
+        281
+      ],
+      "expect": [
+        480,
+        240,
+        1040,
+        82
+      ]
+    },
+    {
+      "name": "row with no lines at all",
+      "cursor": [
+        568,
+        586
+      ],
+      "expect": [
+        460,
+        570,
+        1080,
+        32
+      ]
+    }
+  ]
+}

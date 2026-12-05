@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Article</title>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="dark.css">
+<style>
+  body { padding: 20px 0; }
+  article { width: 520px; margin: 0 auto; font-size: 14px; line-height: 1.5; }
+  h1 { font-size: 22px; line-height: 1.2; margin-bottom: 4px; }
+  .meta { font-size: 12px; margin-bottom: 14px; }
+  p, blockquote, pre, figure { margin-bottom: 14px; }
+  blockquote { border-left: 3px solid #c7c7cc; padding-left: 12px; color: #48484a; }
+  pre { background: #f6f8fa; border-radius: 6px; padding: 10px 12px; font: 12px/1.5 monospace; }
+  figure div { height: 70px; border-radius: 6px; background: linear-gradient(90deg,#43cea2,#185a9d); }
+  figcaption { font-size: 12px; margin-top: 4px; }
+</style>
+<article>
+  <div data-case="heading with its byline" data-cursor-at="0.3,0.3">
+    <h1>Why rounded corners are hard</h1>
+    <div class="meta muted">Notes on drawing · 4 minute read</div>
+  </div>
+  <p data-case="paragraph">A rounded rectangle looks simple, but the straight part of each side is shorter
+    than the box it belongs to. Anything that looks for full-length edges has to decide how much of a corner
+    it is willing to forgive.</p>
+  <blockquote data-case="quotation with a bar beside it">The eye closes the shape long before the pixels do, and it does so from
+    the spacing alone.</blockquote>
+  <pre data-case="code block">let slack = min(maxSlack, max(minSlack, fraction * shorterSide))
+guard covers(top, left, right, slack) else { continue }</pre>
+  <figure data-case="picture with its caption" data-cursor-at="0.5,0.4">
+    <div></div>
+    <figcaption class="muted">Figure 1. The same box at three corner radii.</figcaption>
+  </figure>
+  <p>Borders make this easy and whitespace makes it hard.</p>
+</article>
