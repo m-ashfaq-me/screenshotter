@@ -1,0 +1,112 @@
+{
+  "image": "materials.png",
+  "scale": 2,
+  "match": "iou",
+  "note": "Rendered by Chromium from prototype/pages/materials.html. Not a screenshot of a real app.",
+  "cases": [
+    {
+      "name": "window with a translucent sidebar",
+      "cursor": [
+        860,
+        684
+      ],
+      "expect": [
+        140,
+        72,
+        1200,
+        720
+      ]
+    },
+    {
+      "name": "translucent sidebar",
+      "cursor": [
+        310,
+        684
+      ],
+      "expect": [
+        140,
+        72,
+        340,
+        720
+      ]
+    },
+    {
+      "name": "selected item on a translucent sidebar",
+      "cursor": [
+        310,
+        296
+      ],
+      "expect": [
+        160,
+        270,
+        300,
+        54
+      ]
+    },
+    {
+      "name": "striped row in the opaque pane",
+      "cursor": [
+        662,
+        251
+      ],
+      "expect": [
+        496,
+        222,
+        828,
+        58
+      ]
+    },
+    {
+      "name": "translucent menu",
+      "cursor": [
+        1220,
+        603
+      ],
+      "expect": [
+        1040,
+        300,
+        360,
+        336
+      ]
+    },
+    {
+      "name": "selected item on a translucent menu",
+      "cursor": [
+        1220,
+        385
+      ],
+      "expect": [
+        1050,
+        360,
+        340,
+        50
+      ]
+    },
+    {
+      "name": "translucent dock",
+      "cursor": [
+        780,
+        859
+      ],
+      "expect": [
+        500,
+        852,
+        560,
+        120
+      ]
+    },
+    {
+      "name": "icon on a translucent dock",
+      "cursor": [
+        564,
+        912
+      ],
+      "expect": [
+        520,
+        868,
+        88,
+        88
+      ]
+    }
+  ]
+}

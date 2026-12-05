@@ -1,0 +1,73 @@
+{
+  "image": "article-dark.png",
+  "scale": 2,
+  "match": "iou",
+  "note": "Rendered by Chromium from prototype/pages/article.html with dark.css. Not a screenshot of a real app.",
+  "cases": [
+    {
+      "name": "heading with its byline",
+      "cursor": [
+        476,
+        68
+      ],
+      "expect": [
+        280,
+        40,
+        654,
+        93
+      ]
+    },
+    {
+      "name": "paragraph",
+      "cursor": [
+        791,
+        228
+      ],
+      "expect": [
+        280,
+        169,
+        1023,
+        118
+      ]
+    },
+    {
+      "name": "quotation with a bar beside it",
+      "cursor": [
+        800,
+        361
+      ],
+      "expect": [
+        280,
+        319,
+        1040,
+        84
+      ]
+    },
+    {
+      "name": "code block",
+      "cursor": [
+        800,
+        487
+      ],
+      "expect": [
+        280,
+        431,
+        1040,
+        112
+      ]
+    },
+    {
+      "name": "picture with its caption",
+      "cursor": [
+        800,
+        643
+      ],
+      "expect": [
+        280,
+        571,
+        1040,
+        180
+      ]
+    }
+  ]
+}

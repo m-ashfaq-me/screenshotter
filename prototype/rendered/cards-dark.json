@@ -1,0 +1,73 @@
+{
+  "image": "cards-dark.png",
+  "scale": 2,
+  "match": "iou",
+  "note": "Rendered by Chromium from prototype/pages/cards.html with dark.css. Not a screenshot of a real app.",
+  "cases": [
+    {
+      "name": "page heading and its subtitle",
+      "cursor": [
+        157,
+        136
+      ],
+      "expect": [
+        56,
+        112,
+        507,
+        32
+      ]
+    },
+    {
+      "name": "card, pointer on its text",
+      "cursor": [
+        237,
+        513
+      ],
+      "expect": [
+        56,
+        184,
+        469,
+        478
+      ]
+    },
+    {
+      "name": "picture on a card",
+      "cursor": [
+        291,
+        294
+      ],
+      "expect": [
+        56,
+        184,
+        469,
+        220
+      ]
+    },
+    {
+      "name": "button on a card",
+      "cursor": [
+        442,
+        605
+      ],
+      "expect": [
+        386,
+        576,
+        112,
+        58
+      ]
+    },
+    {
+      "name": "card, pointer on its picture",
+      "cursor": [
+        800,
+        279
+      ],
+      "expect": [
+        565,
+        184,
+        469,
+        478
+      ]
+    }
+  ]
+}

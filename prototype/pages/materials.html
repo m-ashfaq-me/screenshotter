@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Translucent materials</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  /* Stand-ins for macOS materials: a tint over the blurred wallpaper. */
+  body { background: url(img/bokeh.jpg) center/cover; }
+  .glass { backdrop-filter: blur(30px) saturate(180%); }
+  .window { position: absolute; left: 70px; top: 36px; width: 600px; height: 360px; border-radius: 10px; overflow: hidden;
+            display: flex; box-shadow: 0 0 0 0.5px rgba(0,0,0,.35), 0 18px 50px rgba(0,0,0,.45); }
+  .side { width: 170px; padding: 40px 10px 0; background: rgba(238,238,240,.62); }
+  .side .item { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 6px; }
+  .side i { width: 16px; height: 16px; border-radius: 4px; flex: none; background: #2f7cf6; }
+  .side .on { background: rgba(0,0,0,.12); }
+  .side h4 { font-size: 11px; margin: 12px 8px 4px; }
+  .pane { flex: 1; background: #fff; }
+  .bar { height: 40px; border-bottom: 1px solid #e3e3e6; padding: 11px 16px; font-weight: 600; }
+  .files { padding: 6px 8px; }
+  .file { display: flex; justify-content: space-between; padding: 5px 8px; border-radius: 5px; }
+  .file:nth-child(even) { background: #f5f5f7; }
+  .menu { position: absolute; left: 520px; top: 150px; width: 180px; padding: 5px; border-radius: 8px;
+          background: rgba(244,244,246,.70); box-shadow: 0 0 0 0.5px rgba(0,0,0,.25), 0 10px 30px rgba(0,0,0,.35); }
+  .menu div { padding: 3px 10px; border-radius: 5px; }
+  .menu .on { background: #2f7cf6; color: #fff; }
+  .menu hr { border: 0; border-top: 1px solid rgba(0,0,0,.14); margin: 4px 10px; }
+  .dock { position: absolute; left: 250px; bottom: 14px; display: flex; gap: 10px; padding: 8px 10px; border-radius: 18px;
+          background: rgba(255,255,255,.28); box-shadow: 0 0 0 0.5px rgba(255,255,255,.35); }
+  .dock i { width: 44px; height: 44px; border-radius: 11px; }
+</style>
+<div class="window" data-case="window with a translucent sidebar" data-cursor-at="0.6,0.85">
+  <div class="side glass" data-case="translucent sidebar" data-cursor-at="0.5,0.85">
+    <h4 class="muted">Favourites</h4>
+    <div class="item"><i></i>Recents</div>
+    <div class="item on" data-case="selected item on a translucent sidebar"><i></i>Documents</div>
+    <div class="item"><i></i>Desktop</div>
+    <div class="item"><i></i>Downloads</div>
+    <h4 class="muted">Tags</h4>
+    <div class="item"><i style="background:#ff5f57;border-radius:8px"></i>Urgent</div>
+    <div class="item"><i style="background:#28c840;border-radius:8px"></i>Done</div>
+  </div>
+  <div class="pane">
+    <div class="bar">Documents</div>
+    <div class="files">
+      <div class="file"><span>Budget 2026.numbers</span><span class="muted">Today</span></div>
+      <div class="file" data-case="striped row in the opaque pane" data-cursor-at="0.2,0.5"><span>Lease agreement.pdf</span><span class="muted">Yesterday</span></div>
+      <div class="file"><span>Notes from the review.txt</span><span class="muted">Monday</span></div>
+      <div class="file"><span>Floor plan.png</span><span class="muted">2 April</span></div>
+      <div class="file"><span>Invoice 1042.pdf</span><span class="muted">28 March</span></div>
+    </div>
+  </div>
+</div>
+<div class="menu glass" data-case="translucent menu" data-cursor-at="0.5,0.9">
+  <div>Open</div><div class="on" data-case="selected item on a translucent menu">Open With</div><div>Quick Look</div>
+  <hr><div>Rename</div><div>Duplicate</div><div>Move to Bin</div>
+</div>
+<div class="dock glass" data-case="translucent dock" data-cursor-at="0.5,0.06">
+  <i style="background:#2f7cf6" data-case="icon on a translucent dock"></i><i style="background:#ff9f0a"></i><i style="background:#30d158"></i>
+  <i style="background:#bf5af2"></i><i style="background:#ff375f"></i>
+</div>

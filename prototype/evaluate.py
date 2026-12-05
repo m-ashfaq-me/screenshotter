@@ -10,6 +10,9 @@ Tests/ScreenshotterCoreTests/Fixtures/README.md. A manifest may set `"match"`:
 - `"iou"`: intersection over union of at least 0.8. Used for the rendered
   pages, whose expected boxes come from the DOM and include the line spacing
   around text, which no pixel method can see.
+
+A case may set `"solid": true` for something that should be one piece, such
+as a photograph. The boxes offered inside it are then counted as well.
 """
 
 from __future__ import annotations
@@ -34,6 +37,17 @@ def iou(a, b) -> float:
     overlap = max(0, min(ax + aw, bx + bw) - max(ax, bx)) * max(0, min(ay + ah, by + bh) - max(ay, by))
     union = aw * ah + bw * bh - overlap
     return overlap / union if union else 0.0
+
+
+def inside(found, want) -> int:
+    """How many boxes lie within `want` and are clearly smaller than it."""
+    wx, wy, ww, wh = want
+    slack = 6
+    return sum(
+        1 for x, y, w, h in found
+        if x >= wx - slack and y >= wy - slack and x + w <= wx + ww + slack and y + h <= wy + wh + slack
+        and w * h < 0.8 * ww * wh
+    )
 
 
 def best(found, want, match: str):
@@ -67,6 +81,7 @@ def main() -> None:
             continue
         print(f"\n{folder.relative_to(ROOT.parent) if folder.is_relative_to(ROOT.parent) else folder}")
         old_hits = new_hits = cases = 0
+        old_clean = new_clean = solid_cases = 0
         for manifest_path in manifests:
             manifest = json.loads(manifest_path.read_text())
             image = str(folder / manifest["image"])
@@ -91,14 +106,25 @@ def main() -> None:
                 cases += 1
                 old_hits += old_hit
                 new_hits += new_hit
-                print(
-                    f"    {case['name']:34s} old {'ok  ' if old_hit else 'MISS'} {old_iou:.2f} ({len(old):2d} boxes)"
+                line = (
+                    f"    {case['name']:44s} old {'ok  ' if old_hit else 'MISS'} {old_iou:.2f} ({len(old):2d} boxes)"
                     f"   new {'ok  ' if new_hit else 'MISS'} {new_iou:.2f} ({len(new):2d} boxes)"
-                    + ("" if new_hit else f"   wanted {list(want)}, closest {list(new_box) if new_box else None}")
                 )
+                if case.get("solid"):
+                    # Boxes offered inside something that should be one piece.
+                    old_inside, new_inside = inside(old, want), inside(new, want)
+                    solid_cases += 1
+                    old_clean += old_inside == 0
+                    new_clean += new_inside == 0
+                    line += f"   inside it: old {old_inside}, new {new_inside}"
+                if not new_hit:
+                    line += f"   wanted {list(want)}, closest {list(new_box) if new_box else None}"
+                print(line)
                 if args.overlays:
                     layout_tree.draw_overlay(image, layout, str(args.overlays / f"{manifest_path.stem}.{index}.png"), (x, y))
         print(f"  found: old {old_hits}/{cases}, new {new_hits}/{cases}")
+        if solid_cases:
+            print(f"  nothing offered inside a picture: old {old_clean}/{solid_cases}, new {new_clean}/{solid_cases}")
         totals[str(folder)] = (old_hits, new_hits, cases)
 
 

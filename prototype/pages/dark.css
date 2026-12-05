@@ -1,0 +1,25 @@
+/* Dark variants of chat, cards, settings and article. render_pages.js adds
+   the classes `dark` and the page's name to <html>. The fills are close to
+   each other on purpose, as they are in real dark themes. */
+.dark body { background: #1e1e20; color: #e6e6ea; }
+.dark .muted { color: #98989f; }
+
+.dark.chat body { background: #1a1d21; }
+.dark.chat .side { background: #19171d; }
+.dark.chat .side li { color: #b9bac0; }
+.dark.chat .side li.on { background: #2b2733; color: #fff; }
+.dark.chat .head { border-bottom-color: #2c2f33; }
+.dark.chat .composer { border-color: #565860; }
+
+.dark.cards body { background: #121214; }
+.dark.cards .card { background: #1c1c1f; box-shadow: 0 1px 3px rgba(0,0,0,.5); }
+
+.dark.settings body { background: #1e1e1e; }
+.dark.settings .side { border-right-color: #333336; }
+.dark.settings .group { background: #2a2a2c; }
+.dark.settings .group .row + .row { border-top-color: #3a3a3d; }
+.dark.settings .toggle.off { background: #48484c; }
+
+.dark.article body { background: #161618; }
+.dark.article blockquote { border-left-color: #48484c; color: #b0b0b6; }
+.dark.article pre { background: #222226; }

@@ -1,0 +1,146 @@
+{
+  "image": "gallery.png",
+  "scale": 2,
+  "match": "iou",
+  "note": "Rendered by Chromium from prototype/pages/gallery.html. Not a screenshot of a real app.",
+  "cases": [
+    {
+      "name": "photograph with its caption",
+      "cursor": [
+        292,
+        248
+      ],
+      "expect": [
+        56,
+        134,
+        472,
+        380
+      ]
+    },
+    {
+      "name": "photograph, pointer on its sky",
+      "cursor": [
+        198,
+        193
+      ],
+      "expect": [
+        56,
+        134,
+        472,
+        296
+      ],
+      "solid": true
+    },
+    {
+      "name": "photograph, pointer on its hills",
+      "cursor": [
+        292,
+        341
+      ],
+      "expect": [
+        56,
+        134,
+        472,
+        296
+      ],
+      "solid": true
+    },
+    {
+      "name": "photograph, pointer on its lake",
+      "cursor": [
+        245,
+        406
+      ],
+      "expect": [
+        56,
+        134,
+        472,
+        296
+      ],
+      "solid": true
+    },
+    {
+      "name": "photograph, pointer on a flat wall",
+      "cursor": [
+        800,
+        170
+      ],
+      "expect": [
+        564,
+        134,
+        472,
+        296
+      ],
+      "solid": true
+    },
+    {
+      "name": "photograph, pointer on a window in it",
+      "cursor": [
+        913,
+        223
+      ],
+      "expect": [
+        564,
+        134,
+        472,
+        296
+      ],
+      "solid": true
+    },
+    {
+      "name": "photograph, pointer on a frame in it",
+      "cursor": [
+        673,
+        223
+      ],
+      "expect": [
+        564,
+        134,
+        472,
+        296
+      ],
+      "solid": true
+    },
+    {
+      "name": "photograph of lights",
+      "cursor": [
+        1284,
+        267
+      ],
+      "expect": [
+        1072,
+        134,
+        472,
+        296
+      ],
+      "solid": true
+    },
+    {
+      "name": "photograph with text beside it",
+      "cursor": [
+        1129,
+        711
+      ],
+      "expect": [
+        56,
+        561,
+        1430,
+        300
+      ]
+    },
+    {
+      "name": "second photograph, pointer on its table",
+      "cursor": [
+        536,
+        816
+      ],
+      "expect": [
+        56,
+        561,
+        600,
+        300
+      ],
+      "solid": true
+    }
+  ]
+}
