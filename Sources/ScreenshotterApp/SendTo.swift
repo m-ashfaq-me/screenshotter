@@ -205,8 +205,9 @@ enum PasteSender {
     }
 }
 
-/// The strip above the thumbnails: one icon per open app the captures can be
-/// pasted into, then the system share menu for everything else. With more
+/// The strip above the thumbnails: an x that hides the whole preview, then one
+/// icon per open app the captures can be pasted into, then the system share
+/// menu for everything else. With more
 /// than one capture it starts by saying whether all of them are on the
 /// clipboard (and copies them when they are not), then a count, since the
 /// icons act on all of them.
@@ -219,6 +220,8 @@ final class SendBar: NSVisualEffectView, NSSharingServicePickerDelegate {
     var onShareEnded: ((_ shared: Bool) -> Void)?
     /// "Copy all" was pressed.
     var onCopyAll: (() -> Void)?
+    /// The x was pressed: hide the whole preview.
+    var onHide: (() -> Void)?
 
     private var copyButton: NSButton?
     private var allCopied = true
@@ -234,7 +237,16 @@ final class SendBar: NSVisualEffectView, NSSharingServicePickerDelegate {
 
         let count = fileURLs.count
         let what = count == 1 ? "" : "\(count) captures "
-        var buttons: [NSView] = []
+        // The x comes first, kept apart from the icons by a divider, so it
+        // reads as closing the whole preview rather than as one more place
+        // to send to. The captures stay on the clipboard.
+        let hideImage = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil) ?? NSImage()
+        let hide = NSButton(image: hideImage, target: self, action: #selector(hidePressed))
+        hide.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+        hide.contentTintColor = NSColor.white.withAlphaComponent(0.85)
+        style(hide, label: count == 1 ? "Hide preview (stays copied)" : "Hide all \(count) (they stay copied)")
+        var buttons: [NSView] = [hide, Self.makeDivider()]
+        let lead = buttons.count
         if count > 1 {
             let copy = NSButton(title: "", target: self, action: #selector(copyAllPressed))
             copy.isBordered = false
@@ -248,13 +260,7 @@ final class SendBar: NSVisualEffectView, NSSharingServicePickerDelegate {
             buttons.append(copy)
             copyButton = copy
 
-            let divider = NSBox()
-            divider.boxType = .custom
-            divider.borderWidth = 0
-            divider.fillColor = NSColor.white.withAlphaComponent(0.25)
-            divider.widthAnchor.constraint(equalToConstant: 1).isActive = true
-            divider.heightAnchor.constraint(equalToConstant: 16).isActive = true
-            buttons.append(divider)
+            buttons.append(Self.makeDivider())
 
             let label = NSTextField(labelWithAttributedString: Self.stripTitle("Send all \(count)"))
             buttons.append(label)
@@ -279,14 +285,17 @@ final class SendBar: NSVisualEffectView, NSSharingServicePickerDelegate {
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 4
-        stack.edgeInsets = NSEdgeInsets(top: 4, left: count > 1 ? 10 : 6, bottom: 4, right: 6)
+        stack.edgeInsets = NSEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
         stack.translatesAutoresizingMaskIntoConstraints = false
+        // x | the rest: room either side of the divider.
+        stack.setCustomSpacing(6, after: buttons[0])
+        stack.setCustomSpacing(count > 1 ? 10 : 6, after: buttons[1])
         if count > 1 {
             // Clipboard status | "Send all N" then the icons: room either side
             // of the divider, and between the label and the first icon.
-            stack.setCustomSpacing(8, after: buttons[0])
-            stack.setCustomSpacing(10, after: buttons[1])
-            stack.setCustomSpacing(8, after: buttons[2])
+            stack.setCustomSpacing(8, after: buttons[lead])
+            stack.setCustomSpacing(10, after: buttons[lead + 1])
+            stack.setCustomSpacing(8, after: buttons[lead + 2])
         }
 
         // The blur alone is pale over a white page; this keeps the white and
@@ -319,6 +328,16 @@ final class SendBar: NSVisualEffectView, NSSharingServicePickerDelegate {
         setAccessibilityLabel("Send capture to")
         self.allCopied = !allCopied
         setAllCopied(allCopied)
+    }
+
+    private static func makeDivider() -> NSView {
+        let divider = NSBox()
+        divider.boxType = .custom
+        divider.borderWidth = 0
+        divider.fillColor = NSColor.white.withAlphaComponent(0.25)
+        divider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        divider.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        return divider
     }
 
     private static func stripTitle(_ text: String, color: NSColor = .white) -> NSAttributedString {
@@ -407,6 +426,7 @@ final class SendBar: NSVisualEffectView, NSSharingServicePickerDelegate {
     }
 
     @objc private func copyAllPressed() { onCopyAll?() }
+    @objc private func hidePressed() { onHide?() }
 
     @objc private func destinationPressed(_ sender: NSButton) {
         guard destinations.indices.contains(sender.tag) else { return }

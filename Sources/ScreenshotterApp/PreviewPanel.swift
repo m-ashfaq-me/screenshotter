@@ -2,9 +2,11 @@ import AppKit
 import QuartzCore
 
 /// The floating thumbnail shown after a capture. Drag it into another app,
-/// click it to open in Preview, use the buttons that appear on hover, or pick
-/// an open app from the strip above it to paste the capture there. It goes
-/// away by itself after a few seconds unless the pointer is over it.
+/// click it to open in Preview, use the buttons that appear on hover (the eye
+/// opens it in Quick Look, as the space bar does in Finder), or pick
+/// an open app from the strip above it to paste the capture there. The x at
+/// the strip's left end hides it all at once, leaving the capture copied. It
+/// goes away by itself after a few seconds unless the pointer is over it.
 ///
 /// A capture taken while the thumbnail is still up joins it: the thumbnails
 /// pile up, newest on top, all of them go onto the clipboard together, and
@@ -29,14 +31,24 @@ final class PreviewController {
     /// it, so the strip's "copied" label never claims more than is true, and
     /// for the pointer leaving an opened-out pile.
     private var pileTimer: Timer?
+    /// Counts layout changes, so a move that finishes after a newer one has
+    /// started leaves the panel alone.
+    private var layoutGeneration = 0
     private var dismissTimer: Timer?
+    /// A capture is open in Quick Look, so the thumbnails stay up.
+    private var quickLooking = false
+    /// After Quick Look closes the row stays open until this time, even with
+    /// the pointer away, so the captures are still laid out to pick the next.
+    private var keepSpreadUntil: Date?
+    /// How long that is.
+    static let spreadAfterQuickLook: TimeInterval = 3
     private let settings: AppSettings
     /// The pointer is over the send strip, or its share menu is open.
     private var sendBarBusy = false
 
     static let maxSize = CGSize(width: 260, height: 170)
     /// Wide enough for the hover buttons and a short confirmation.
-    static let minSize = CGSize(width: 120, height: 72)
+    static let minSize = CGSize(width: 136, height: 72)
     /// How far each older thumbnail peeks out, up and to the left, from
     /// under the one above it, and how many are allowed to peek.
     static let pileOffset: CGFloat = 9
@@ -85,17 +97,22 @@ final class PreviewController {
     /// Hides the thumbnails and forgets their captures.
     func dismiss(animated: Bool) {
         results.removeAll()
+        keepSpreadUntil = nil
         spreadOut = false
         suspended = false
         pileChangeCount = nil
         removePanel(animated: animated)
     }
 
-    private func removePanel(animated: Bool) {
+    private func stopTimers() {
         dismissTimer?.invalidate()
         dismissTimer = nil
         pileTimer?.invalidate()
         pileTimer = nil
+    }
+
+    private func removePanel(animated: Bool) {
+        stopTimers()
         guard let panel else { return }
         self.panel = nil
         views = []
@@ -139,8 +156,28 @@ final class PreviewController {
     /// Builds the panel for the current captures. `arriving` is true when the
     /// last capture is new, which gets the slide in from the screen edge.
     private func rebuild(arriving: Bool) {
-        removePanel(animated: false)
-        guard let newest = results.last else { return }
+        layoutGeneration += 1
+        let generation = layoutGeneration
+        // A change of layout (the pile opening out or closing up, a capture
+        // removed) keeps the panel and moves each thumbnail, and the strip,
+        // from where it is on screen now to its new place. A new capture
+        // starts afresh.
+        let previous = arriving ? nil : panel
+        var startFrames: [URL: NSRect] = [:]
+        var startBarFrame: NSRect?
+        if let previous {
+            for view in views { startFrames[view.fileURL] = Self.screenFrame(of: view, in: previous) }
+            if let sendBar { startBarFrame = Self.screenFrame(of: sendBar, in: previous) }
+            stopTimers()
+            views = []
+            self.sendBar = nil
+        } else {
+            removePanel(animated: false)
+        }
+        guard let newest = results.last else {
+            removePanel(animated: false)
+            return
+        }
         let results = results
         let stacked = results.count > 1
 
@@ -186,7 +223,7 @@ final class PreviewController {
             width: width, height: rowHeight + Self.sendBarGap + barSize.height
         )
 
-        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let panel = previous ?? NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = .floating
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -197,6 +234,11 @@ final class PreviewController {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
         let container = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        container.wantsLayer = true
+        // Everything keeps its distance from the bottom right corner, which
+        // is where the panel is anchored, so the panel can grow and shrink
+        // around a move without anything jumping.
+        container.autoresizingMask = [.width, .height]
         var views: [PreviewView] = []
         for (index, result) in results.enumerated() {
             let size = sizes[index]
@@ -209,6 +251,7 @@ final class PreviewController {
                 self?.flash("Copied", on: view, for: result)
             }
             view.onSave = { [weak self, weak view] in self?.save(result, from: view) }
+            view.onQuickLook = { [weak self] in self?.quickLook(result) }
             view.onClose = { [weak self] in self?.remove(result, recopy: true) }
             view.onOpen = { [weak self] in
                 Self.openInPreview(result.fileURL)
@@ -224,6 +267,7 @@ final class PreviewController {
                 if hovering { DispatchQueue.main.async { self?.spread() } }
             }
             view.removeToolTip = stacked ? "Remove from the pile and the clipboard" : "Remove"
+            view.autoresizingMask = [.minXMargin, .maxYMargin]
             container.addSubview(view)
             views.append(view)
         }
@@ -231,6 +275,8 @@ final class PreviewController {
         sendBar.frame = NSRect(x: width - barSize.width, y: rowHeight + Self.sendBarGap, width: barSize.width, height: barSize.height)
         sendBar.onSend = { [weak self] destination in self?.send(results, to: destination) }
         sendBar.onCopyAll = { [weak self] in self?.copyPile() }
+        // Only the thumbnails go; the captures stay on the clipboard and on disk.
+        sendBar.onHide = { [weak self] in self?.dismiss(animated: true) }
         sendBar.onHoverChanged = { [weak self] hovering in
             self?.sendBarBusy = hovering
             if hovering { self?.dismissTimer?.invalidate() } else { self?.scheduleDismiss() }
@@ -243,9 +289,49 @@ final class PreviewController {
             self?.sendBarBusy = false
             if shared { self?.dismiss(animated: true) } else { self?.scheduleDismiss() }
         }
+        sendBar.autoresizingMask = [.minXMargin, .maxYMargin]
         container.addSubview(sendBar)
 
-        panel.contentView = container
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if let previous, !reduceMotion {
+            // While things move the panel covers both the old and the new
+            // layout; it takes its final size once they have arrived.
+            let stage = previous.frame.union(frame)
+            previous.disableScreenUpdatesUntilFlush()
+            previous.setFrame(stage, display: false)
+            previous.contentView = container
+            var moves: [(NSView, NSRect)] = []
+            for view in views {
+                let target = view.frame
+                if let start = startFrames[view.fileURL] {
+                    view.frame = start.offsetBy(dx: -stage.minX, dy: -stage.minY)
+                    moves.append((view, target))
+                }
+            }
+            if let start = startBarFrame {
+                let target = sendBar.frame
+                sendBar.frame = start.offsetBy(dx: -stage.minX, dy: -stage.minY)
+                moves.append((sendBar, target))
+            }
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.34
+                context.allowsImplicitAnimation = true
+                // Quick to start, long soft landing: reads as a glide rather than a jump.
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+                for (view, target) in moves { view.animator().frame = target }
+            }, completionHandler: { [weak self, weak previous] in
+                MainActor.assumeIsolated {
+                    guard let self, let previous, self.panel === previous, self.layoutGeneration == generation else { return }
+                    previous.setFrame(frame, display: true)
+                    previous.invalidateShadow()
+                }
+            })
+        } else if let previous {
+            previous.setFrame(frame, display: false)
+            previous.contentView = container
+        } else {
+            panel.contentView = container
+        }
         self.panel = panel
         self.views = views
         self.sendBar = sendBar
@@ -263,7 +349,6 @@ final class PreviewController {
         // The first thumbnail slides in from the screen edge, like the system
         // screenshot thumbnail, and a new one on a pile fades in. A pile that
         // is only being rearranged changes in place.
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let slides = arriving && !stacked && !reduceMotion
         if slides {
             var start = frame
@@ -294,9 +379,14 @@ final class PreviewController {
     }
 
     /// Closes the row back into a pile once the pointer is away from it. Not
-    /// during a drag or with the share menu open: both belong to its views.
+    /// during a drag, with the share menu open or with Quick Look up: all of
+    /// them belong to its views.
     private func gatherIfPointerLeft() {
-        guard spreadOut, let panel, !sendBarBusy, !views.contains(where: \.isDragging) else { return }
+        guard spreadOut, let panel, !sendBarBusy, !quickLooking, !views.contains(where: \.isDragging) else { return }
+        if let until = keepSpreadUntil {
+            guard Date() >= until else { return }
+            keepSpreadUntil = nil
+        }
         guard !panel.frame.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation) else { return }
         spreadOut = false
         rebuild(arriving: false)
@@ -327,7 +417,7 @@ final class PreviewController {
     // MARK: Timing
 
     private var isBusy: Bool {
-        sendBarBusy || views.contains { $0.isHovering || $0.isDragging }
+        sendBarBusy || quickLooking || views.contains { $0.isHovering || $0.isDragging }
     }
 
     private func scheduleDismiss() {
@@ -362,6 +452,21 @@ final class PreviewController {
         }
     }
 
+    /// Opens a capture in Quick Look. The arrow keys there move through the
+    /// rest of the pile. Unlike a click on the thumbnail, it stays in the pile.
+    /// An opened-out row stays open while Quick Look is up, even with the
+    /// pointer away from it, so every capture stays in reach.
+    private func quickLook(_ result: CaptureResult) {
+        guard let index = results.firstIndex(where: { $0.fileURL == result.fileURL }) else { return }
+        quickLooking = true
+        dismissTimer?.invalidate()
+        QuickLook.shared.show(results.map(\.fileURL), at: index) { [weak self] in
+            self?.quickLooking = false
+            self?.keepSpreadUntil = Date().addingTimeInterval(Self.spreadAfterQuickLook)
+            self?.scheduleDismiss()
+        }
+    }
+
     private func save(_ result: CaptureResult, from view: PreviewView?) {
         do {
             let url = try CaptureWriter.save(result, to: settings.saveFolder)
@@ -389,6 +494,16 @@ final class PreviewController {
         }
     }
 
+    /// Where a view is on screen right now, partway through a move included.
+    private static func screenFrame(of view: NSView, in window: NSWindow) -> NSRect {
+        var local = view.frame
+        if let moving = view.layer?.presentation(), view.layer?.animationKeys()?.isEmpty == false {
+            local = moving.frame
+        }
+        let inWindow = view.superview?.convert(local, to: nil) ?? local
+        return window.convertToScreen(inWindow)
+    }
+
     private static func openInPreview(_ url: URL) {
         if let preview = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") {
             NSWorkspace.shared.open([url], withApplicationAt: preview, configuration: NSWorkspace.OpenConfiguration())
@@ -402,6 +517,7 @@ final class PreviewController {
 final class PreviewView: NSView, NSDraggingSource {
     var onCopy: (() -> Void)?
     var onSave: (() -> Void)?
+    var onQuickLook: (() -> Void)?
     var onClose: (() -> Void)?
     var onOpen: (() -> Void)?
     var onDragEnded: ((_ dropped: Bool) -> Void)?
@@ -421,6 +537,7 @@ final class PreviewView: NSView, NSDraggingSource {
 
     private var removeButton: NSButton?
     private let result: CaptureResult
+    var fileURL: URL { result.fileURL }
     private let imageView = NSImageView()
     private let buttonBar = NSVisualEffectView()
     private let toast = NSVisualEffectView()
@@ -449,6 +566,7 @@ final class PreviewView: NSView, NSDraggingSource {
         let remove = makeButton("trash", "Remove", #selector(closePressed), tint: .systemRed)
         removeButton = remove
         let buttons = NSStackView(views: [
+            makeButton("eye", "Quick Look", #selector(quickLookPressed)),
             makeButton("doc.on.doc", "Copy", #selector(copyPressed)),
             makeButton("square.and.arrow.down", "Save", #selector(savePressed)),
             remove,
@@ -584,6 +702,7 @@ final class PreviewView: NSView, NSDraggingSource {
 
     @objc private func copyPressed() { onCopy?() }
     @objc private func savePressed() { onSave?() }
+    @objc private func quickLookPressed() { onQuickLook?() }
     @objc private func closePressed() { onClose?() }
 
     // MARK: Hover
