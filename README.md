@@ -55,7 +55,7 @@ The text is read on this Mac with the Vision framework. The copy keeps line brea
 
 ## Build and run
 
-Requires macOS 14 or later and Xcode (for the Swift toolchain). There are no dependencies.
+Requires macOS 14 or later and Xcode (for the Swift toolchain). The one dependency, [Sparkle](https://sparkle-project.org) for updates, is fetched by Swift Package Manager.
 
 ```bash
 scripts/build-app.sh --run
@@ -75,6 +75,20 @@ macOS ties both grants to the app's code signature. Without a certificate the sc
 3. Run `scripts/build-app.sh` again. It picks the certificate up by itself (or set `SIGN_IDENTITY`).
 
 The app is not notarized. If you download a build instead of building it, right-click the app and choose Open the first time.
+
+### Updates
+
+Installed copies update themselves through [Sparkle](https://sparkle-project.org). On the second launch the app asks whether to check automatically; **Check for Updates…** in the menu bar menu works either way. A check in the background never pops a window over your work: the menu item turns into "Update to X…" and the menu bar icon gets a blue dot.
+
+The app reads `appcast.xml` from the latest GitHub release and installs only updates signed with the private key that matches `Resources/SparklePublicKey.txt`. Without that file, builds have updates turned off. The sandbox build never updates itself.
+
+To ship a version, after the one-time key setup described at the top of `scripts/release.sh`:
+
+```bash
+scripts/release.sh 0.2.0 --notes notes.md --publish
+```
+
+It builds the app, zips and signs it, writes the appcast, tags the commit and creates the GitHub release with both files attached. Leave out `--publish` to look at the files first. Release builds must be signed with the same certificate every time, or users must grant Screen Recording and Accessibility again after updating.
 
 ## Development
 
@@ -108,11 +122,13 @@ Sources/
     TextRecognizer.swift  lines and words on the frozen screen (Vision)
     Toast.swift           short confirmation after copying text
     Settings.swift        preferences and the settings window
+    Updater.swift         Sparkle: update checks, the menu item, the reminder dot
     CandidateDumper.swift, UISnapshots.swift   remote checks, see below
 Tests/ScreenshotterCoreTests/
   Fixtures/               images + expected rectangles for the visual source
 scripts/
   build-app.sh            build, bundle, sign
+  release.sh              build, sign and publish an update
   make-icon.swift         draws Resources/AppIcon.icns
 ```
 
