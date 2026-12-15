@@ -73,7 +73,8 @@ OUT="build/release/${VERSION}"
 ZIP_NAME="Screenshotter-${VERSION}.zip"
 
 echo "==> Building ${VERSION}"
-VERSION="${VERSION}" scripts/build-app.sh
+# Universal, so it runs on Intel Macs too.
+VERSION="${VERSION}" UNIVERSAL=1 scripts/build-app.sh
 BUILD_NUMBER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' build/Screenshotter.app/Contents/Info.plist)"
 if ! /usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' build/Screenshotter.app/Contents/Info.plist >/dev/null 2>&1; then
     echo "error: the build has no update key, so it could never update itself." >&2

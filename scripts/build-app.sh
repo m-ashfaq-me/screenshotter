@@ -20,6 +20,8 @@
 #                   Development" or "Developer ID Application" identity in the
 #                   keychain, falling back to ad hoc ("-") with a warning.
 #   BUNDLE_ID       default dev.screenshotter.Screenshotter
+#   UNIVERSAL       1 builds for Apple silicon and Intel in one app, as
+#                   releases do. Default 0: this Mac's architecture only.
 #   VERSION         default: the latest vX.Y.Z git tag without the v, else 0.1.0
 #   BUILD_NUMBER    default: the number of commits, so every build of a newer
 #                   commit counts as newer (Sparkle compares this one)
@@ -81,9 +83,13 @@ if [ "${SANDBOX}" = 1 ]; then
     APP="build/${APP_NAME}-Sandbox.app"
 fi
 
-echo "==> Building (release)"
-swift build -c release --product "${APP_NAME}"
-BINARY="$(swift build -c release --show-bin-path)/${APP_NAME}"
+ARCH_ARGS=()
+if [ "${UNIVERSAL:-0}" = 1 ]; then
+    ARCH_ARGS=(--arch arm64 --arch x86_64)
+fi
+echo "==> Building (release${ARCH_ARGS[*]:+, universal})"
+swift build -c release ${ARCH_ARGS[@]+"${ARCH_ARGS[@]}"} --product "${APP_NAME}"
+BINARY="$(swift build -c release ${ARCH_ARGS[@]+"${ARCH_ARGS[@]}"} --show-bin-path)/${APP_NAME}"
 
 echo "==> Assembling ${APP}"
 rm -rf "${APP}"
