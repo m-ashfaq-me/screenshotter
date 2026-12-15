@@ -23,7 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buildMainMenu()
         buildStatusItem()
 
-        capture.willBegin = { [weak self] in self?.preview.dismiss(animated: false) }
+        capture.willBegin = { [weak self] in self?.preview.suspend() }
+        capture.didEnd = { [weak self] in self?.preview.resume() }
         capture.onNeedsPermissions = { [weak self] in self?.onboarding.show() }
         capture.onCapture = { [weak self] region in self?.finish(region) }
 
@@ -43,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             MainActor.assumeIsolated { self?.grabber.invalidate() }
         }
 
+        RecentApps.shared.start()
         CaptureWriter.removeOldTemporaryFiles()
         grabber.prefetch()
 

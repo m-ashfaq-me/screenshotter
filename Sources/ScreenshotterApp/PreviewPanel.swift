@@ -2,98 +2,104 @@ import AppKit
 import QuartzCore
 
 /// The floating thumbnail shown after a capture. Drag it into another app,
-/// click it to open in Preview, or use the buttons that appear on hover. It
-/// goes away by itself after a few seconds unless the pointer is over it.
+/// click it to open in Preview, use the buttons that appear on hover, or pick
+/// an open app from the strip above it to paste the capture there. It goes
+/// away by itself after a few seconds unless the pointer is over it.
+///
+/// A capture taken while the thumbnail is still up joins it: the thumbnails
+/// pile up, newest on top, all of them go onto the clipboard together, and
+/// the strip sends the whole pile. Pointing at the pile opens it out into a
+/// row where each capture can be looked at and removed; it closes again when
+/// the pointer leaves.
 @MainActor
 final class PreviewController {
     private var panel: NSPanel?
-    private var view: PreviewView?
+    private var views: [PreviewView] = []
+    /// The captures on show, oldest first.
+    private var results: [CaptureResult] = []
+    /// A capture is in progress and the pile is hidden to stay out of the frozen frame.
+    private var suspended = false
+    /// The pile is opened out into a row, so every capture can be reached.
+    private var spreadOut = false
+    private var sendBar: SendBar?
+    /// The clipboard's change count right after the pile was written to it.
+    /// While it still matches, the clipboard holds every capture in the pile.
+    private var pileChangeCount: Int?
+    /// Runs while there is a pile. Watches for the clipboard changing under
+    /// it, so the strip's "copied" label never claims more than is true, and
+    /// for the pointer leaving an opened-out pile.
+    private var pileTimer: Timer?
     private var dismissTimer: Timer?
     private let settings: AppSettings
+    /// The pointer is over the send strip, or its share menu is open.
+    private var sendBarBusy = false
 
     static let maxSize = CGSize(width: 260, height: 170)
-    static let minSize = CGSize(width: 150, height: 72)
+    /// Wide enough for the hover buttons and a short confirmation.
+    static let minSize = CGSize(width: 120, height: 72)
+    /// How far each older thumbnail peeks out, up and to the left, from
+    /// under the one above it, and how many are allowed to peek.
+    static let pileOffset: CGFloat = 9
+    static let pileDepth = 4
+    static let rowGap: CGFloat = 8
     static let margin: CGFloat = 20
+    static let sendBarGap: CGFloat = 8
 
     init(settings: AppSettings) {
         self.settings = settings
     }
 
+    /// Adds a capture to the pile, or starts a new pile if none is up.
     func show(_ result: CaptureResult) {
-        dismiss(animated: false)
-
-        let fit = min(Self.maxSize.width / result.pointSize.width, Self.maxSize.height / result.pointSize.height, 1)
-        let size = CGSize(
-            width: max(Self.minSize.width, (result.pointSize.width * fit).rounded()),
-            height: max(Self.minSize.height, (result.pointSize.height * fit).rounded())
-        )
-        let screen = result.screen ?? NSScreen.main ?? NSScreen.screens.first
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let frame = NSRect(
-            x: visible.maxX - size.width - Self.margin, y: visible.minY + Self.margin,
-            width: size.width, height: size.height
-        )
-
-        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.level = .floating
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.hidesOnDeactivate = false
-        panel.isReleasedWhenClosed = false
-        panel.isMovable = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-
-        let view = PreviewView(frame: NSRect(origin: .zero, size: size), result: result)
-        view.onCopy = { [weak self] in
-            CaptureWriter.copyToClipboard(result)
-            self?.flash("Copied")
+        suspended = false
+        results.append(result)
+        rebuild(arriving: true)
+        // The capture is already on the clipboard at this point; with a pile,
+        // the whole pile replaces it, so one paste gives all of them. Say so,
+        // then get out of the way so the thumbnail is clean to look at and drag.
+        if results.count > 1 {
+            copyPile()
+            views.last?.showMessage("All \(results.count) copied", hideAfter: 1.8)
+        } else {
+            views.last?.showMessage("Copied", hideAfter: 1.8)
         }
-        view.onSave = { [weak self] in self?.save(result) }
-        view.onClose = { [weak self] in self?.dismiss(animated: true) }
-        view.onOpen = { [weak self] in
-            Self.openInPreview(result.fileURL)
-            self?.dismiss(animated: true)
-        }
-        view.onDragEnded = { [weak self] dropped in
-            if dropped { self?.dismiss(animated: true) } else { self?.scheduleDismiss() }
-        }
-        view.onHoverChanged = { [weak self] hovering in
-            if hovering { self?.dismissTimer?.invalidate() } else { self?.scheduleDismiss() }
-        }
-        panel.contentView = view
-        self.panel = panel
-        self.view = view
-
-        // Slides in from the screen edge, like the system screenshot thumbnail.
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if !reduceMotion {
-            var start = frame
-            start.origin.x += 28
-            panel.setFrame(start, display: false)
-        }
-        panel.alphaValue = 0
-        panel.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = reduceMotion ? 0.18 : 0.32
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
-            panel.animator().alphaValue = 1
-            if !reduceMotion { panel.animator().setFrame(frame, display: true) }
-        }
-        // The capture is already on the clipboard at this point. Say so, then
-        // get out of the way so the thumbnail is clean to look at and drag.
-        view.showMessage("Copied", hideAfter: 1.8)
-        scheduleDismiss()
     }
 
-    /// Hides the thumbnail. Called with `animated: false` right before a new
-    /// capture so it is not in the frozen frame.
+    /// A capture is starting: hides the pile so it is not in the frozen frame,
+    /// but keeps its captures so the next one can join them.
+    func suspend() {
+        guard panel != nil else { return }
+        spreadOut = false
+        suspended = true
+        removePanel(animated: false)
+    }
+
+    /// The capture ended. Brings the hidden pile back; a new capture, if there
+    /// is one, joins it a moment later.
+    func resume() {
+        guard suspended else { return }
+        suspended = false
+        if !results.isEmpty { rebuild(arriving: false) }
+    }
+
+    /// Hides the thumbnails and forgets their captures.
     func dismiss(animated: Bool) {
+        results.removeAll()
+        spreadOut = false
+        suspended = false
+        pileChangeCount = nil
+        removePanel(animated: animated)
+    }
+
+    private func removePanel(animated: Bool) {
         dismissTimer?.invalidate()
         dismissTimer = nil
+        pileTimer?.invalidate()
+        pileTimer = nil
         guard let panel else { return }
         self.panel = nil
-        view = nil
+        views = []
+        sendBar = nil
         if animated {
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.2
@@ -106,38 +112,280 @@ final class PreviewController {
         }
     }
 
+    // MARK: Layout
+
+    /// Puts every capture in the pile on the clipboard as one entry.
+    private func copyPile() {
+        CaptureWriter.copyToClipboard(results)
+        pileChangeCount = NSPasteboard.general.changeCount
+        sendBar?.setAllCopied(true)
+    }
+
+    /// Nothing has been copied since the pile was put on the clipboard.
+    private var pileIsOnClipboard: Bool {
+        pileChangeCount == NSPasteboard.general.changeCount
+    }
+
+    private func thumbnailSize(for result: CaptureResult) -> CGSize {
+        let largest = Self.maxSize
+        let smallest = Self.minSize
+        let fit = min(largest.width / result.pointSize.width, largest.height / result.pointSize.height, 1)
+        return CGSize(
+            width: max(smallest.width, (result.pointSize.width * fit).rounded()),
+            height: max(smallest.height, (result.pointSize.height * fit).rounded())
+        )
+    }
+
+    /// Builds the panel for the current captures. `arriving` is true when the
+    /// last capture is new, which gets the slide in from the screen edge.
+    private func rebuild(arriving: Bool) {
+        removePanel(animated: false)
+        guard let newest = results.last else { return }
+        let results = results
+        let stacked = results.count > 1
+
+        let screen = newest.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let inRow = spreadOut && stacked
+        // The same size in the pile and in the row, so the newest one stays
+        // put under the pointer when the pile opens out.
+        let sizes = results.map { thumbnailSize(for: $0) }
+
+        // Where each thumbnail goes, measured from the bottom right corner.
+        var insets: [CGPoint] = []
+        if inRow {
+            // A row, newest on the right. When it would be wider than the
+            // screen the gap goes negative and older ones tuck under newer.
+            let available = visible.width - 2 * Self.margin
+            let thumbnailsWidth = sizes.reduce(0) { $0 + $1.width }
+            var gap = Self.rowGap
+            if thumbnailsWidth + gap * CGFloat(sizes.count - 1) > available {
+                gap = ((available - thumbnailsWidth) / CGFloat(sizes.count - 1)).rounded(.down)
+            }
+            var right: CGFloat = 0
+            for size in sizes.reversed() {
+                insets.insert(CGPoint(x: right, y: 0), at: 0)
+                right += size.width + gap
+            }
+        } else {
+            // A pile: the newest sits in the corner, each older one is a step
+            // up and to the left behind it. Past a few steps they stop spreading.
+            insets = results.indices.map { index in
+                let offset = CGFloat(min(results.count - 1 - index, Self.pileDepth)) * Self.pileOffset
+                return CGPoint(x: offset, y: offset)
+            }
+        }
+        let rowWidth = zip(sizes, insets).map { $0.width + $1.x }.max() ?? 0
+        let rowHeight = zip(sizes, insets).map { $0.height + $1.y }.max() ?? 0
+
+        let sendBar = SendBar(destinations: SendDestination.current(), fileURLs: results.map(\.fileURL), allCopied: pileIsOnClipboard)
+        let barSize = sendBar.fittingSize
+        let width = max(rowWidth, barSize.width)
+        let frame = NSRect(
+            x: visible.maxX - width - Self.margin, y: visible.minY + Self.margin,
+            width: width, height: rowHeight + Self.sendBarGap + barSize.height
+        )
+
+        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.level = .floating
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.isMovable = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+
+        let container = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        var views: [PreviewView] = []
+        for (index, result) in results.enumerated() {
+            let size = sizes[index]
+            let inset = insets[index]
+            let view = PreviewView(frame: NSRect(x: width - size.width - inset.x, y: inset.y, width: size.width, height: size.height), result: result)
+            // In a pile only the top takes the pointer; closing it brings up the next.
+            view.isCovered = !inRow && index < results.count - 1
+            view.onCopy = { [weak self, weak view] in
+                CaptureWriter.copyToClipboard(result)
+                self?.flash("Copied", on: view, for: result)
+            }
+            view.onSave = { [weak self, weak view] in self?.save(result, from: view) }
+            view.onClose = { [weak self] in self?.remove(result, recopy: true) }
+            view.onOpen = { [weak self] in
+                Self.openInPreview(result.fileURL)
+                self?.remove(result)
+            }
+            view.onDragEnded = { [weak self] dropped in
+                if dropped { self?.remove(result) } else { self?.scheduleDismiss() }
+            }
+            view.onHoverChanged = { [weak self] hovering in
+                if hovering { self?.dismissTimer?.invalidate() } else { self?.scheduleDismiss() }
+                // Pointing at the pile opens it out. Not from inside the
+                // event: the view that sent it is about to be replaced.
+                if hovering { DispatchQueue.main.async { self?.spread() } }
+            }
+            view.removeToolTip = stacked ? "Remove from the pile and the clipboard" : "Remove"
+            container.addSubview(view)
+            views.append(view)
+        }
+
+        sendBar.frame = NSRect(x: width - barSize.width, y: rowHeight + Self.sendBarGap, width: barSize.width, height: barSize.height)
+        sendBar.onSend = { [weak self] destination in self?.send(results, to: destination) }
+        sendBar.onCopyAll = { [weak self] in self?.copyPile() }
+        sendBar.onHoverChanged = { [weak self] hovering in
+            self?.sendBarBusy = hovering
+            if hovering { self?.dismissTimer?.invalidate() } else { self?.scheduleDismiss() }
+        }
+        sendBar.onShareBegan = { [weak self] in
+            self?.sendBarBusy = true
+            self?.dismissTimer?.invalidate()
+        }
+        sendBar.onShareEnded = { [weak self] shared in
+            self?.sendBarBusy = false
+            if shared { self?.dismiss(animated: true) } else { self?.scheduleDismiss() }
+        }
+        container.addSubview(sendBar)
+
+        panel.contentView = container
+        self.panel = panel
+        self.views = views
+        self.sendBar = sendBar
+        sendBarBusy = false
+        if stacked {
+            pileTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.sendBar?.setAllCopied(self.pileIsOnClipboard)
+                    self.gatherIfPointerLeft()
+                }
+            }
+        }
+
+        // The first thumbnail slides in from the screen edge, like the system
+        // screenshot thumbnail, and a new one on a pile fades in. A pile that
+        // is only being rearranged changes in place.
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let slides = arriving && !stacked && !reduceMotion
+        if slides {
+            var start = frame
+            start.origin.x += 28
+            panel.setFrame(start, display: false)
+        }
+        panel.alphaValue = arriving ? 0 : 1
+        panel.orderFrontRegardless()
+        if arriving {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = slides ? 0.32 : 0.18
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+                panel.animator().alphaValue = 1
+                if slides { panel.animator().setFrame(frame, display: true) }
+            }
+        }
+        // The new views get no "entered" event for a pointer already over them.
+        for view in views { view.syncHover() }
+        sendBarBusy = sendBar.containsPointer
+        scheduleDismiss()
+    }
+
+    /// Opens the pile out into a row.
+    private func spread() {
+        guard panel != nil, results.count > 1, !spreadOut else { return }
+        spreadOut = true
+        rebuild(arriving: false)
+    }
+
+    /// Closes the row back into a pile once the pointer is away from it. Not
+    /// during a drag or with the share menu open: both belong to its views.
+    private func gatherIfPointerLeft() {
+        guard spreadOut, let panel, !sendBarBusy, !views.contains(where: \.isDragging) else { return }
+        guard !panel.frame.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation) else { return }
+        spreadOut = false
+        rebuild(arriving: false)
+    }
+
+    /// Takes one capture out of the pile. With `recopy`, the clipboard is
+    /// brought in line with what is left.
+    private func remove(_ result: CaptureResult, recopy: Bool = false) {
+        // A clipboard that held the pile keeps holding it, minus this one.
+        let recopy = recopy || (results.count > 1 && pileIsOnClipboard)
+        results.removeAll { $0.fileURL == result.fileURL }
+        guard !results.isEmpty else {
+            dismiss(animated: true)
+            return
+        }
+        if results.count < 2 { spreadOut = false }
+        if recopy { copyPile() }
+        rebuild(arriving: false)
+        // Removing a capture also took it off the clipboard. Say so.
+        guard recopy else { return }
+        if results.count > 1 {
+            sendBar?.flashRemoved()
+        } else {
+            views.last?.showMessage("1 copied", hideAfter: 1.6)
+        }
+    }
+
+    // MARK: Timing
+
+    private var isBusy: Bool {
+        sendBarBusy || views.contains { $0.isHovering || $0.isDragging }
+    }
+
     private func scheduleDismiss() {
         dismissTimer?.invalidate()
-        guard panel != nil, view?.isHovering != true, view?.isDragging != true else { return }
+        guard panel != nil, !isBusy else { return }
         dismissTimer = Timer.scheduledTimer(withTimeInterval: max(1, settings.previewSeconds), repeats: false) { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self else { return }
-                if self.view?.isHovering == true || self.view?.isDragging == true { return }
+                if self.isBusy { return }
                 self.dismiss(animated: true)
             }
         }
     }
 
-    private func save(_ result: CaptureResult) {
-        do {
-            let url = try CaptureWriter.save(result, to: settings.saveFolder)
-            Log.info("saved \(url.path)")
-            flash("Saved to \(settings.saveFolder.lastPathComponent)")
-        } catch {
-            Log.info("save failed: \(error.localizedDescription)")
-            flash("Could not save", failed: true)
+    // MARK: Actions
+
+    /// Puts the captures on the clipboard together (something else may have
+    /// been copied since), brings the app forward and pastes once. Never
+    /// presses Return.
+    private func send(_ results: [CaptureResult], to destination: SendDestination) {
+        dismiss(animated: true)
+        let screen = results.last?.screen
+        let total = results.count
+        PasteSender.send(to: destination.app, clipboardLoads: [{ CaptureWriter.copyToClipboard(results) }]) { pasted in
+            if pasted == 0 {
+                let what = total == 1 ? "Copied" : "Copied \(total)"
+                Toast.show("\(what). Press ⌘V in \(destination.name)", symbol: "doc.on.clipboard.fill", tint: .white, on: screen)
+            } else {
+                Log.info("send: pasted \(total) into \(destination.name)")
+                Toast.show(total == 1 ? "Pasted into \(destination.name)" : "Pasted \(total) captures into \(destination.name)", on: screen)
+            }
         }
     }
 
-    private func flash(_ message: String, failed: Bool = false) {
-        if failed {
-            view?.showMessage(message, symbol: "exclamationmark.triangle.fill", tint: .systemYellow)
-        } else {
-            view?.showMessage(message)
+    private func save(_ result: CaptureResult, from view: PreviewView?) {
+        do {
+            let url = try CaptureWriter.save(result, to: settings.saveFolder)
+            Log.info("saved \(url.path)")
+            flash("Saved to \(settings.saveFolder.lastPathComponent)", on: view, for: result)
+        } catch {
+            Log.info("save failed: \(error.localizedDescription)")
+            flash("Could not save", on: view, for: result, failed: true)
         }
+    }
+
+    /// Confirms an action on one thumbnail. A lone thumbnail is then put
+    /// away; in a pile it stays, so the rest can still be sent together.
+    private func flash(_ message: String, on view: PreviewView?, for result: CaptureResult, failed: Bool = false) {
+        let inRow = results.count > 1
+        if failed {
+            view?.showMessage(message, symbol: "exclamationmark.triangle.fill", tint: .systemYellow, hideAfter: inRow ? 1.4 : nil)
+        } else {
+            view?.showMessage(message, hideAfter: inRow ? 1.4 : nil)
+        }
+        guard !inRow else { return }
         dismissTimer?.invalidate()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
-            self?.dismiss(animated: true)
+            self?.remove(result)
         }
     }
 
@@ -161,7 +409,17 @@ final class PreviewView: NSView, NSDraggingSource {
 
     private(set) var isHovering = false
     private(set) var isDragging = false
+    /// Another thumbnail lies on top of this one, so it ignores the pointer.
+    var isCovered = false
+    /// What the trash button says it does.
+    var removeToolTip = "Remove" {
+        didSet {
+            removeButton?.toolTip = removeToolTip
+            removeButton?.setAccessibilityLabel(removeToolTip)
+        }
+    }
 
+    private var removeButton: NSButton?
     private let result: CaptureResult
     private let imageView = NSImageView()
     private let buttonBar = NSVisualEffectView()
@@ -188,10 +446,12 @@ final class PreviewView: NSView, NSDraggingSource {
         imageView.unregisterDraggedTypes()
         addSubview(imageView)
 
+        let remove = makeButton("trash", "Remove", #selector(closePressed), tint: .systemRed)
+        removeButton = remove
         let buttons = NSStackView(views: [
             makeButton("doc.on.doc", "Copy", #selector(copyPressed)),
             makeButton("square.and.arrow.down", "Save", #selector(savePressed)),
-            makeButton("xmark", "Close", #selector(closePressed)),
+            remove,
         ])
         buttons.orientation = .horizontal
         buttons.spacing = 2
@@ -259,13 +519,22 @@ final class PreviewView: NSView, NSDraggingSource {
         toolTip = "Drag into an app, or click to open in Preview"
     }
 
+    /// Picks up a pointer that was already over the view when it appeared.
+    func syncHover() {
+        guard !isCovered, let window else { return }
+        let inside = bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        guard inside != isHovering else { return }
+        isHovering = inside
+        buttonBar.alphaValue = inside ? 1 : 0
+    }
+
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    private func makeButton(_ symbol: String, _ label: String, _ action: Selector) -> NSButton {
+    private func makeButton(_ symbol: String, _ label: String, _ action: Selector, tint: NSColor = .white) -> NSButton {
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: label) ?? NSImage()
         let button = NSButton(image: image, target: self, action: action)
         button.isBordered = false
-        button.contentTintColor = .white
+        button.contentTintColor = tint
         button.toolTip = label
         button.setAccessibilityLabel(label)
         button.widthAnchor.constraint(equalToConstant: 26).isActive = true
@@ -334,6 +603,10 @@ final class PreviewView: NSView, NSDraggingSource {
     // MARK: Click and drag
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        isCovered ? nil : super.hitTest(point)
+    }
 
     override func mouseDown(with event: NSEvent) {
         mouseDownLocation = event.locationInWindow
