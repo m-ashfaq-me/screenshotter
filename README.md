@@ -35,7 +35,7 @@ The box is outlined like the macOS screenshot tool's selection, with round grips
 
 When the box has stayed put for a moment, a small chip appears against it. Its − and + buttons do what the keys do: + goes to the parent, − to the first child in reading order, and + dims when nothing is larger. Its arrows move the box to the next one over at the same size, like the arrow keys. Its **Text** button switches to text mode and back. Scrolling shows the chip at once. At either end of the levels the outline bounces, with a tap on trackpads that have haptics, to show there is nothing further that way.
 
-After a capture: drag the thumbnail into another app, click it to open in Preview, or hover for copy, save and close.
+After a capture: drag the thumbnail into another app, click it to open in Preview, or hover for Quick Look, copy, save and remove. The strip above it pastes the capture into an open app, and its ✕ hides the preview.
 
 ### Text mode
 
@@ -52,6 +52,17 @@ Drag across the text as you would in a document. Double-click selects a word, tr
 | **Esc** | Close |
 
 The text is read on this Mac with the Vision framework. The copy keeps line breaks, blank lines and indentation as closely as it can, and leaves out text in a neighbouring column such as a sidebar.
+
+## Install
+
+Requires macOS 14 or later, on Apple silicon or Intel.
+
+1. Download `Screenshotter-<version>.zip` from the [latest release](https://github.com/m-ashfaq-me/screenshotter/releases/latest), unzip it, and move **Screenshotter.app** into Applications.
+2. Open it. The first time, macOS stops it, because the app is not notarized by Apple. Click **Done**, not Move to Trash.
+3. Open **System Settings › Privacy & Security**, scroll down to **Security**, and click **Open Anyway** next to the message about Screenshotter. Confirm with your password or Touch ID. The button is there for about an hour after the blocked launch.
+4. When the app asks, allow **Screen Recording** and **Accessibility**, then quit and reopen it.
+
+You only do this once. After that, updates install from **Check for Updates…** in the menu bar menu, and the permissions carry over.
 
 ## Build and run
 
@@ -74,7 +85,7 @@ macOS ties both grants to the app's code signature. Without a certificate the sc
 2. Manage Certificates → **+** → Apple Development.
 3. Run `scripts/build-app.sh` again. It picks the certificate up by itself (or set `SIGN_IDENTITY`).
 
-The app is not notarized. If you download a build instead of building it, right-click the app and choose Open the first time.
+The app is not notarized, so a downloaded copy needs **Open Anyway** once, as described under [Install](#install).
 
 ### Updates
 
@@ -85,7 +96,7 @@ The app reads `appcast.xml` from the latest GitHub release and installs only upd
 To ship a version, after the one-time key setup described at the top of `scripts/release.sh`:
 
 ```bash
-scripts/release.sh 0.2.0 --notes notes.md --publish
+scripts/release.sh 0.2.0 --notes release-notes/0.2.0.md --publish
 ```
 
 It builds the app, zips and signs it, writes the appcast, tags the commit and creates the GitHub release with both files attached. Leave out `--publish` to look at the files first. Release builds must be signed with the same certificate every time, or users must grant Screen Recording and Accessibility again after updating.
@@ -130,6 +141,7 @@ scripts/
   build-app.sh            build, bundle, sign
   release.sh              build, sign and publish an update
   make-icon.swift         draws Resources/AppIcon.icns
+release-notes/            what changed in each version, shown in the update window
 ```
 
 ### Checking things without sitting at the Mac
