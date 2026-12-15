@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var capture = CaptureController(grabber: grabber, settings: settings)
     private lazy var preview = PreviewController(settings: settings)
     private lazy var onboarding = OnboardingWindowController()
+    private let updater = Updater()
 
     private var statusItem: NSStatusItem?
     private var captureItem: NSMenuItem?
@@ -21,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var menuBarConfirmation = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        updater.start()
         buildMainMenu()
         buildStatusItem()
 
@@ -152,12 +154,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(debugItem)
 
         menu.addItem(.separator())
+        if let updateItem = updater.makeMenuItem() {
+            menu.addItem(updateItem)
+        }
         menu.addItem(NSMenuItem(title: "Quit Screenshotter", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu
 
         statusItem = item
+        updater.onReminderChanged = { [weak self] waiting in self?.showUpdateDot(waiting) }
         self.captureItem = captureItem
         self.debugItem = debugItem
+    }
+
+    /// Puts a small blue dot on the menu bar icon while an update is
+    /// waiting. The icon itself stays a template image, so it still follows
+    /// a light or dark menu bar.
+    private func showUpdateDot(_ show: Bool) {
+        guard let button = statusItem?.button else { return }
+        let identifier = NSUserInterfaceItemIdentifier("updateDot")
+        button.subviews.first { $0.identifier == identifier }?.removeFromSuperview()
+        button.toolTip = show ? "Screenshotter: an update is ready" : "Screenshotter"
+        guard show else { return }
+        let size: CGFloat = 6
+        let dot = NSView(frame: NSRect(x: button.bounds.maxX - size - 2, y: 3, width: size, height: size))
+        dot.identifier = identifier
+        dot.wantsLayer = true
+        dot.layer?.backgroundColor = NSColor.systemBlue.cgColor
+        dot.layer?.cornerRadius = size / 2
+        // The button's coordinates are flipped: y counts from the top.
+        dot.autoresizingMask = [.minXMargin, .maxYMargin]
+        button.addSubview(dot)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
