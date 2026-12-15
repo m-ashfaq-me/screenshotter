@@ -57,6 +57,26 @@ enum CaptureWriter {
         pasteboard.writeObjects([item])
     }
 
+    /// Several captures as one clipboard entry, oldest first, so a single
+    /// paste gives all of them. Each carries its file as well as its picture:
+    /// apps that take only one picture from the clipboard do take every file.
+    static func copyToClipboard(_ results: [CaptureResult]) {
+        guard results.count > 1 else {
+            if let only = results.first { copyToClipboard(only) }
+            return
+        }
+        let items = results.map { result -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            item.setString(result.fileURL.absoluteString, forType: .fileURL)
+            item.setData(result.png, forType: .png)
+            if let tiff = result.tiff { item.setData(tiff, forType: .tiff) }
+            return item
+        }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.writeObjects(items)
+    }
+
     static func copyTextToClipboard(_ text: String) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()

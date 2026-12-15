@@ -16,7 +16,7 @@ enum UISnapshots {
     static let usage = """
     usage: Screenshotter --render-ui DIR [--frame PNG] [--point X,Y] [--steps N]
 
-      DIR          where to write onboarding.png, settings.png, preview.png, overlay.png, overlay-text-open.png, overlay-text.png
+      DIR          where to write onboarding.png, settings.png, preview.png, send-strip.png, overlay.png, overlay-text-open.png, overlay-text.png
       --frame PNG  image to use as the frozen screen (as captured from a 2x display)
       --point X,Y  cursor position on that image, in points (default: its centre)
       --steps N    scroll the selection N steps larger before drawing
@@ -137,6 +137,19 @@ enum UISnapshots {
             panel.contentView = view
             view.mouseEntered(with: NSEvent())   // show the hover buttons
             try write(render(window: panel), to: directory.appendingPathComponent("preview.png"))
+
+            // The strip above a pile of three, with whichever apps are open.
+            let urls = (1...3).map { URL(fileURLWithPath: "/tmp/capture-\($0).png") }
+            for (name, copied) in [("send-strip.png", true), ("send-strip-not-copied.png", false)] {
+                let bar = SendBar(destinations: SendDestination.current(), fileURLs: urls, allCopied: copied)
+                let barSize = bar.fittingSize
+                let backdrop = NSView(frame: NSRect(x: 0, y: 0, width: barSize.width + 40, height: barSize.height + 40))
+                bar.frame = NSRect(x: 20, y: 20, width: barSize.width, height: barSize.height)
+                backdrop.addSubview(bar)
+                let barPanel = NSPanel(contentRect: backdrop.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+                barPanel.contentView = backdrop
+                try write(render(window: barPanel), to: directory.appendingPathComponent(name))
+            }
             try? FileManager.default.removeItem(at: result.fileURL)
         }
     }

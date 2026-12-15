@@ -3,6 +3,11 @@
 #
 #   scripts/build-app.sh          build build/Screenshotter.app
 #   scripts/build-app.sh --run    build, then (re)launch it
+#   scripts/build-app.sh --sandbox [--run]
+#                                 build build/Screenshotter-Sandbox.app with the
+#                                 App Sandbox on, as the Mac App Store requires.
+#                                 It has its own bundle ID, so it needs its own
+#                                 permission grants and leaves the normal app's alone.
 #
 # Signing matters here. macOS ties the Screen Recording and Accessibility
 # grants to the app's code signature. An ad hoc signature changes on every
@@ -20,10 +25,24 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+RUN=0
+SANDBOX=0
+for argument in "$@"; do
+    case "${argument}" in
+        --run) RUN=1 ;;
+        --sandbox) SANDBOX=1 ;;
+        *) echo "unknown option ${argument}" >&2; exit 64 ;;
+    esac
+done
+
 APP_NAME="Screenshotter"
 BUNDLE_ID="${BUNDLE_ID:-dev.screenshotter.Screenshotter}"
 VERSION="${VERSION:-0.1.0}"
 APP="build/${APP_NAME}.app"
+if [ "${SANDBOX}" = 1 ]; then
+    BUNDLE_ID="${BUNDLE_ID}.sandbox"
+    APP="build/${APP_NAME}-Sandbox.app"
+fi
 
 echo "==> Building (release)"
 swift build -c release --product "${APP_NAME}"
@@ -74,15 +93,20 @@ if [ -z "${IDENTITY}" ]; then
 fi
 
 echo "==> Signing with: ${IDENTITY}"
-# No sandbox entitlement on purpose: a sandboxed app cannot read other apps
-# through the Accessibility API.
-codesign --force --sign "${IDENTITY}" --identifier "${BUNDLE_ID}" "${APP}"
+# No sandbox entitlement by default, on purpose: a sandboxed app cannot read
+# other apps through the Accessibility API. --sandbox adds it to test that.
+if [ "${SANDBOX}" = 1 ]; then
+    codesign --force --sign "${IDENTITY}" --identifier "${BUNDLE_ID}" \
+        --entitlements Resources/Sandbox.entitlements "${APP}"
+else
+    codesign --force --sign "${IDENTITY}" --identifier "${BUNDLE_ID}" "${APP}"
+fi
 codesign --verify --strict "${APP}"
 
 echo "==> Built ${APP}"
 codesign -dv "${APP}" 2>&1 | grep -E "^(Identifier|Signature|TeamIdentifier|Authority)" || true
 
-if [ "${1:-}" = "--run" ]; then
+if [ "${RUN}" = 1 ]; then
     pkill -x "${APP_NAME}" 2>/dev/null || true
     sleep 0.3
     open "${APP}"

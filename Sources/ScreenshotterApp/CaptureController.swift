@@ -27,6 +27,9 @@ final class CaptureController: OverlayDelegate {
     var onNeedsPermissions: (() -> Void)?
     /// Called before the screen is frozen, to get our own windows out of the way.
     var willBegin: (() -> Void)?
+    /// Called once the overlay is gone, whether or not anything was captured.
+    /// A capture, if there is one, follows through `onCapture`.
+    var didEnd: (() -> Void)?
 
     private let grabber: ScreenGrabber
     private let settings: AppSettings
@@ -187,6 +190,7 @@ final class CaptureController: OverlayDelegate {
             } catch {
                 guard self.session == session else { return }
                 self.state = .idle
+                self.didEnd?()
                 Log.info("capture failed: \(error.localizedDescription)")
                 if Permissions.hasScreenRecording { NSSound.beep() } else { self.onNeedsPermissions?() }
             }
@@ -196,6 +200,7 @@ final class CaptureController: OverlayDelegate {
     private func present(_ grabbed: [DisplayFrame], started: CFAbsoluteTime) {
         guard !grabbed.isEmpty else {
             state = .idle
+            didEnd?()
             return
         }
         state = .selecting
@@ -899,6 +904,7 @@ final class CaptureController: OverlayDelegate {
         currentWindow = nil
         // Windows and displays may have changed while we were busy.
         grabber.prefetch()
+        didEnd?()
     }
 
     // MARK: OverlayDelegate
