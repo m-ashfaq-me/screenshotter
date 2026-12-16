@@ -78,12 +78,15 @@ final class PreviewController {
     }
 
     /// A capture is starting: hides the pile so it is not in the frozen frame,
-    /// but keeps its captures so the next one can join them.
-    func suspend() {
-        guard panel != nil else { return }
+    /// but keeps its captures so the next one can join them. Returns true when
+    /// it was on screen.
+    @discardableResult
+    func suspend() -> Bool {
+        guard panel != nil else { return false }
         spreadOut = false
         suspended = true
         removePanel(animated: false)
+        return true
     }
 
     /// The capture ended. Brings the hidden pile back; a new capture, if there
@@ -122,10 +125,27 @@ final class PreviewController {
                 context.duration = 0.2
                 panel.animator().alphaValue = 0
             }, completionHandler: {
-                panel.orderOut(nil)
+                MainActor.assumeIsolated { Self.retire(panel) }
             })
         } else {
+            Self.retire(panel)
+        }
+    }
+
+    /// Takes a panel off screen for good. Hiding one while its slide in is
+    /// still running (a strip app clicked, or a new capture started, the
+    /// moment it appears) can leave the window server showing it half faded,
+    /// with nothing left here that would ever remove it. Closing the window,
+    /// not just hiding it, tears that down; a panel is never shown again once
+    /// it is retired. A second pass, after any animation has surely ended,
+    /// catches one that came back anyway.
+    private static func retire(_ panel: NSPanel) {
+        panel.orderOut(nil)
+        panel.close()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            panel.alphaValue = 0
             panel.orderOut(nil)
+            panel.close()
         }
     }
 

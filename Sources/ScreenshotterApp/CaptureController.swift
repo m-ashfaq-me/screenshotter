@@ -25,8 +25,9 @@ final class CaptureController: OverlayDelegate {
     /// overlay is still open.
     var onTextCopied: ((String, NSScreen?, Bool) -> Void)?
     var onNeedsPermissions: (() -> Void)?
-    /// Called before the screen is frozen, to get our own windows out of the way.
-    var willBegin: (() -> Void)?
+    /// Called before the screen is frozen, to get our own windows out of the
+    /// way. Returns true when one was on screen, so the frame must leave it out.
+    var willBegin: (() -> Bool)?
     /// Called once the overlay is gone, whether or not anything was captured.
     /// A capture, if there is one, follows through `onCapture`.
     var didEnd: (() -> Void)?
@@ -175,7 +176,7 @@ final class CaptureController: OverlayDelegate {
         state = .grabbing
         session += 1
         let session = session
-        willBegin?()
+        let hidOwnWindows = willBegin?() ?? false
 
         accessibility.wakesLazyTrees = settings.wakeLazyAccessibility
         accessibilityAllowed = Permissions.hasAccessibility
@@ -184,7 +185,7 @@ final class CaptureController: OverlayDelegate {
 
         Task { @MainActor in
             do {
-                let grabbed = try await self.grabber.grabAll()
+                let grabbed = try await self.grabber.grabAll(leavingOutOwnWindows: hidOwnWindows)
                 guard self.state == .grabbing, self.session == session else { return }
                 self.present(grabbed, started: started)
             } catch {
