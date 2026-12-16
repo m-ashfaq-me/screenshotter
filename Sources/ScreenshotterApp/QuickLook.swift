@@ -21,6 +21,12 @@ final class QuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPanelDelegat
     /// back when the panel closes, so looking at a capture does not leave
     /// you somewhere else.
     private var returnTo: NSRunningApplication?
+    /// The screen the panel is kept centered on while it is open.
+    private var screen: NSScreen?
+    /// The panel was dragged by hand, so it stays where it was put until it
+    /// next opens.
+    private var movedByHand = false
+    private var observers: [NSObjectProtocol] = []
 
     /// Opens the panel on `urls[index]`. While it is open the arrow keys move
     /// through all of `urls`. `onClosed` runs once the panel goes away.
@@ -41,8 +47,67 @@ final class QuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPanelDelegat
         } else {
             panel.updateController()
         }
+        let wasOpen = panel.isVisible
         panel.makeKeyAndOrderFront(nil)
         panel.currentPreviewItemIndex = index
+        if !wasOpen {
+            // The screen the thumbnail was clicked on.
+            let mouse = NSEvent.mouseLocation
+            screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+            movedByHand = false
+            watch(panel)
+        }
+        center(panel)
+        // Quick Look settles its size a moment after it opens.
+        DispatchQueue.main.async { [weak self, weak panel] in
+            guard let self, let panel else { return }
+            self.center(panel)
+        }
+    }
+
+    // MARK: Placement
+
+    /// Puts the panel in the middle of its screen. Quick Look otherwise opens
+    /// it where it last was, and it changes size for every capture shown.
+    private func center(_ panel: NSPanel) {
+        guard isOpen, !movedByHand, !panel.styleMask.contains(.fullScreen) else { return }
+        guard let visible = (screen ?? panel.screen ?? NSScreen.main)?.visibleFrame else { return }
+        var frame = panel.frame
+        frame.size.width = min(frame.width, visible.width)
+        frame.size.height = min(frame.height, visible.height)
+        frame.origin.x = (visible.midX - frame.width / 2).rounded()
+        frame.origin.y = (visible.midY - frame.height / 2).rounded()
+        guard frame != panel.frame else { return }
+        panel.setFrame(frame, display: true)
+    }
+
+    /// Keeps the panel centered as Quick Look resizes it for each capture,
+    /// until it is dragged by hand.
+    private func watch(_ panel: NSPanel) {
+        stopWatching()
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: NSWindow.didResizeNotification, object: panel, queue: .main) { [weak self, weak panel] _ in
+            MainActor.assumeIsolated {
+                guard let self, let panel else { return }
+                // Resized by hand, from an edge: leave it where the user has it.
+                if NSEvent.pressedMouseButtons & 1 != 0 {
+                    self.movedByHand = true
+                    return
+                }
+                self.center(panel)
+            }
+        })
+        observers.append(center.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                // A move with the mouse button down is the user dragging it.
+                if NSEvent.pressedMouseButtons & 1 != 0 { self?.movedByHand = true }
+            }
+        })
+    }
+
+    private func stopWatching() {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
     }
 
     // MARK: Panel control, by way of the app delegate
@@ -57,6 +122,8 @@ final class QuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPanelDelegat
         panel.delegate = nil
         isOpen = false
         urls = []
+        stopWatching()
+        screen = nil
         let closed = onClosed
         onClosed = nil
         // Only if we still have the focus: a click into another app also

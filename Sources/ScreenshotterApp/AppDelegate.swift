@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buildMainMenu()
         buildStatusItem()
 
-        capture.willBegin = { [weak self] in self?.preview.suspend() }
+        capture.willBegin = { [weak self] in self?.preview.suspend() ?? false }
         capture.didEnd = { [weak self] in self?.preview.resume() }
         capture.onNeedsPermissions = { [weak self] in self?.onboarding.show() }
         capture.onCapture = { [weak self] region in self?.finish(region) }

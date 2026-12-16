@@ -43,7 +43,16 @@ final class ScreenGrabber {
         prefetch()
     }
 
-    func grabAll() async throws -> [DisplayFrame] {
+    /// `leavingOutOwnWindows` says one of our windows (the preview) was on
+    /// screen a moment ago and may not be off it yet, so the frame must leave
+    /// it out. That works by naming our app, which the cached list only does
+    /// if we had a window up when it was fetched; at launch we did not, and
+    /// the first capture over the preview would show it. Then the list is
+    /// fetched again, while the preview is still in it.
+    func grabAll(leavingOutOwnWindows: Bool = false) async throws -> [DisplayFrame] {
+        if let cached, leavingOutOwnWindows, !cached.applications.contains(where: { $0.processID == getpid() }) {
+            self.cached = nil
+        }
         if let cached {
             do {
                 return try await grab(using: cached)
